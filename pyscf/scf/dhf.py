@@ -217,6 +217,67 @@ def get_ovlp(mol):
     s1e[n2c:,n2c:] = t * (.5/c)**2
     return s1e
 
+def _rkb_orth(mol, s, log, kramers=False):
+    """Orthogonalize an RKB basis without truncating its two parts independently.
+
+    A retained large-component combination v requires the same combination
+    of (sigma.p)/(2c) partners. The absolute overlap cutoff applies to LL
+    only: the SS eigenvalues scale as 1/c**2 even at fixed linear dependence.
+    """
+    n = mol.nao_2c()
+    if kramers:
+        from pyscf.lib import kramers as lib_kramers
+        e, v = spinor.kramers.eigh(mol, s[:n,:n])
+    else:
+        e, v = numpy.linalg.eigh(s[:n,:n])
+    if hf.remove_overlap_zero_eigenvalue:
+        keep = e > hf.overlap_zero_eigenvalue_threshold
+        if not keep.all():
+            e, v = e[keep], v[:,keep]
+    m = e.size
+    if not m or e.min() <= 0:
+        raise numpy.linalg.LinAlgError('No positive-definite large-component overlap')
+    if m < n:
+        log.warn('Removed %d dependent large-component spinors and their '
+                 'kinetically balanced partners', n-m)
+    xl = v / numpy.sqrt(e)
+
+    # Reorthogonalize the kinetic image within the retained subspace.
+    # At full rank the original SS basis already spans this image.
+    ss = s[n:,n:]
+    if m < n:
+        ss = v.conj().T @ ss @ v
+    # Normalize before diagonalizing. Tight and diffuse primitives can
+    # differ by many orders of magnitude in the kinetic-energy metric.
+    d = ss.diagonal().real
+    if numpy.any(d <= 0):
+        raise numpy.linalg.LinAlgError('Non-positive small-component overlap')
+    scale = 1 / numpy.sqrt(d)
+    ss = scale[:,None] * ss * scale
+    if kramers:
+        if m < n:  # already in Kramers order
+            t, u = lib_kramers.eigh(ss)
+        else:
+            t, u = spinor.kramers.eigh(mol, ss)
+    else:
+        t, u = numpy.linalg.eigh(ss)
+    if t.min() <= numpy.finfo(t.dtype).eps * m * t.max():
+        raise numpy.linalg.LinAlgError('Singular small-component overlap in the '
+                                       'retained kinetically balanced space')
+    xs = scale[:,None] * u / numpy.sqrt(t)
+    if m < n:
+        xs = v @ xs
+
+    x = numpy.zeros((2*n, 2*m), dtype=xl.dtype)
+    if kramers:
+        # RDHF._eigh expects (L, S, T L, T S), with T the time reversal.
+        p = m // 2
+        x[:n,:p], x[:n,m:m+p] = xl[:,:p], xl[:,p:]
+        x[n:,p:m], x[n:,m+p:] = xs[:,:p], xs[:,p:]
+    else:
+        x[:n,:m], x[n:,m:] = xl, xs
+    return x
+
 make_rdm1 = hf.make_rdm1
 
 def init_guess_by_minao(mol):
@@ -556,25 +617,44 @@ employing the updated GWH rule from doi:10.1021/ja00480a005.''')
             self.check_sanity()
         return self
 
+    def check_linear_dependency(self, s, verbose=None):
+        """Apply the overlap cutoff to LL and retain its kinetic image in SS."""
+        return _rkb_orth(self.mol, s, logger.new_logger(self, verbose))
+
     def get_occ(self, mo_energy=None, mo_coeff=None):
         if mo_energy is None: mo_energy = self.mo_energy
         mol = self.mol
         c = lib.param.LIGHT_SPEED
         n4c = len(mo_energy)
         n2c = n4c // 2
-        mo_occ = numpy.zeros(n2c * 2)
+        # In a balanced basis the electronic branch starts at n2c.
+        # With missing small-component functions the midpoint can be
+        # electronic yet skip the lowest bound states. Do not mask a broken
+        # RKB space by changing the occupations alone.
+        # In the rest-energy shifted spectrum -c**2 is the free-particle
+        # midgap. This is a safeguard for ordinary bound molecular states.
+        if n4c % 2 or numpy.count_nonzero(mo_energy > -c**2) > n2c:
+            raise ValueError('Unbalanced Dirac spectrum: check kinetic balance '
+                             'and overlap truncation before assigning occupations')
+        mo_occ = numpy.zeros(n4c)
         nocc = mol.nelectron
+        if nocc == 0:
+            return mo_occ
+        if n2c < nocc:
+            raise ValueError('Insufficient electronic spinors for DHF occupations')
         if mo_energy[n2c] > -1.999 * c**2:
-            mo_occ[n2c:n2c+nocc] = 1
-            homo = mo_energy[n2c+nocc-1]
-            lumo = mo_energy[n2c+nocc]
+            electronic = numpy.arange(n2c, n4c)
         else:
             logger.warn(self, 'Variational collapse. PES mo_energy %g < -2c^2',
                         mo_energy[n2c])
-            lumo = mo_energy[mo_energy > -1.999 * c**2][nocc]
-            mo_occ[mo_energy > -1.999 * c**2] = 1
-            mo_occ[mo_energy >= lumo] = 0
-            homo = mo_energy[mo_occ == 1].max()
+            electronic = numpy.flatnonzero(mo_energy > -1.999 * c**2)
+            if electronic.size < nocc:
+                raise ValueError('Insufficient electronic spinors for DHF occupations')
+        mo_occ[electronic[:nocc]] = 1
+        if electronic.size == nocc:
+            self.scf_summary.pop('gap', None)
+            return mo_occ
+        homo, lumo = mo_energy[electronic[nocc-1:nocc+1]]
         gap = (lumo - homo) * nist.HARTREE2EV
         self.scf_summary['gap'] = gap
         if self.verbose >= logger.INFO:
@@ -834,6 +914,9 @@ class RDHF(DHF):
 
     def check_linear_dependency(self, s, verbose=None):
         log = logger.new_logger(self, verbose)
+        if s.shape[0] == 2 * self.mol.nao_2c():
+            return _rkb_orth(self.mol, s, log, kramers=True)
+        # Also used by two-component X2C RHF.
         # iop=0: the columns of x form a Kramers basis, as _eigh requires
         e, v = spinor.kramers.eigh(self.mol, s)
         if log is not None:
