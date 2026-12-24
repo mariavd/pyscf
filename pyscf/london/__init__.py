@@ -21,3 +21,5 @@ Conventions (atomic units)::
     H = 1/2 (p + A)^2 + B.s,  A(r) = 1/2 B x (r - O)
     w_mu(r) = chi_mu(r) exp(-i A_mu.r),  A_mu = 1/2 B x (R_mu - O)
 """
+
+from pyscf.london.scf import RHF, GHF
