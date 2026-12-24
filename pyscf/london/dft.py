@@ -137,7 +137,19 @@ class _LondonKS:
 
     def build(self, mol=None):
         self._set_numint()
+        if self.grids.mol is not self.mol:
+            self.grids.reset(self.mol)
         return super().build(mol)
+
+    def get_veff(self, *args, **kwargs):
+        self._set_numint()
+        return super().get_veff(*args, **kwargs)
+
+    def copy(self):
+        new = super().copy()
+        new._numint = self._numint.copy()
+        new.grids = self.grids.copy()
+        return new
 
     to_hf = scf._LondonSCF._not_available
 

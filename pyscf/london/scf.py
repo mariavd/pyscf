@@ -33,10 +33,19 @@ class _LondonSCF:
     """
     _keys = {"B", "origin", "with_df"}
 
-    def __init__(self, mol, B, origin=(0, 0, 0)):
-        self.B = np.array(B, dtype=float)
-        if self.B.shape != (3,):
+    @property
+    def B(self):
+        return self._B
+
+    @B.setter
+    def B(self, val):
+        val = np.array(val, dtype=float)
+        if val.shape != (3,):
             raise ValueError("B must be a vector with 3 components")
+        self._B = val
+
+    def __init__(self, mol, B, origin=(0, 0, 0)):
+        self.B = B
         self.origin = np.array(origin, dtype=float)
         self.with_df = LondonDF(mol, self.B, self.origin)
         self._init_scf(mol)
@@ -44,14 +53,24 @@ class _LondonSCF:
         self.direct_scf = False
 
     def build(self, mol=None):
-        # B or origin may have been modified after initialization
-        mydf = self.with_df
-        if (abs(mydf.B - self.B).max() > 0 or
-                abs(np.asarray(mydf.origin) - self.origin).max() > 0):
-            mydf.B = np.array(self.B, dtype=float)
-            mydf.origin = np.array(self.origin, dtype=float)
-            mydf.reset()
+        self._sync_df()
         return super().build(mol)
+
+    def _sync_df(self):
+        """mol, B or origin may have been modified after initialization. The
+        density fitting object evaluates its integrals again if necessary."""
+        mydf = self.with_df
+        mydf.mol = self.mol
+        mydf.B = self.B.copy()
+        mydf.origin = np.array(self.origin, dtype=float)
+        return mydf
+
+    def copy(self):
+        new = super().copy()
+        new.B = self.B
+        new.origin = np.array(self.origin, dtype=float)
+        new.with_df = self.with_df.copy()
+        return new
 
     def reset(self, mol=None):
         self.with_df.reset(mol)
@@ -68,6 +87,8 @@ class _LondonSCF:
         if only_dfj:
             raise NotImplementedError("Exact exchange with London orbitals")
         if with_df is not None:
+            if not isinstance(with_df, LondonDF):
+                raise TypeError("with_df must be a LondonDF object")
             self.with_df = with_df
         elif auxbasis is not None:
             self.with_df.auxbasis = auxbasis
@@ -75,6 +96,8 @@ class _LondonSCF:
         return self
 
     def _hcore_1c(self, mol):
+        if hasattr(self, "mm_mol") or hasattr(self, "with_solvent"):
+            raise NotImplementedError("Solvent or MM charges with London orbitals")
         return (int1e.get_kin(mol, self.B, self.origin) +
                 int3c.get_nuc(mol, self.B, self.origin))
 
@@ -91,7 +114,7 @@ class _LondonSCF:
             raise NotImplementedError("get_jk for a different molecule")
         if dm is None:
             dm = self.make_rdm1()
-        return self.with_df.get_jk(dm, hermi, with_j, with_k)
+        return self._sync_df().get_jk(dm, hermi, with_j, with_k)
 
     def get_j(self, mol=None, dm=None, hermi=1, omega=None):
         return self.get_jk(mol, dm, hermi, with_k=False, omega=omega)[0]
@@ -113,7 +136,9 @@ class _LondonSCF:
     x2c = x2c1e = sfx2c1e = _not_available
     to_rhf = to_uhf = to_ghf = to_rks = to_uks = to_gks = to_ks = _not_available
     convert_from_ = to_gpu = _not_available
-    init_guess_by_chkfile = init_guess_by_sap = _not_available
+    init_guess_by_chkfile = init_guess_by_sap = init_guess_by_vsap = _not_available
+    PCM = COSMO = ddCOSMO = DDCOSMO = ddPCM = DDPCM = SMD = QMMM = _not_available
+    Hessian = MP2 = DFMP2 = CISD = CCSD = CASCI = CASSCF = _not_available
 
 
 class RHF(_LondonSCF, hf.RHF):
@@ -124,6 +149,11 @@ class RHF(_LondonSCF, hf.RHF):
             raise ValueError("RHF needs a closed-shell molecule; use GHF")
         hf.RHF.__init__(self, mol)
 
+    def build(self, mol=None):
+        if (self.mol if mol is None else mol).spin != 0:
+            raise ValueError("Closed-shell method for a molecule with unpaired electrons")
+        return super().build(mol)
+
 
 class GHF(_LondonSCF, ghf.GHF):
     __doc__ = "Two-component Hartree-Fock with the spin Zeeman term\n" + _LondonSCF.__doc__
@@ -133,15 +163,17 @@ class GHF(_LondonSCF, ghf.GHF):
 
     def get_init_guess(self, mol=None, key="minao", **kwargs):
         """Unpaired spins (mol.spin) start antiparallel to the field, in the
-        lower Zeeman level. In a weak field the iterations would otherwise
-        converge to either level."""
+        lower Zeeman level (along z without a field). In a weak field the
+        iterations would otherwise converge to either level. In a strong field
+        the ground state may have more unpaired spins than mol.spin."""
         dm = super().get_init_guess(mol, key, **kwargs)
         b = np.linalg.norm(self.B)
-        if b == 0 or key.lower() in ("1e", "hcore"):
+        if key.lower() in ("1e", "hcore"):
             return dm
+        axis = self.B / b if b > 0 else np.array([0., 0., -1.])
         mol = self.mol if mol is None else mol
         nao = mol.nao
-        bx, by, bz = self.B / b * mol.spin / max(mol.nelectron, 1)
+        bx, by, bz = axis * mol.spin / max(mol.nelectron, 1)
         spin = np.array([[1 - bz, -bx + 1j*by], [-bx - 1j*by, 1 + bz]])
         return np.kron(spin * .5, dm[:nao, :nao] + dm[nao:, nao:])
 

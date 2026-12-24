@@ -16,6 +16,9 @@
 /*
  * Boys function F_m(z) = int_0^1 t^{2m} exp(-z t^2) dt for complex z
  *
+ * times exp(logfac). exp(-z) can overflow if Re z is large and negative, while
+ * the product is finite.
+ *
  * |z| <  36: Gauss-Legendre quadrature. The integrand is an entire function,
  *            the quadrature is accurate to machine precision with a moderate
  *            number of points and has no numerically unstable recursion.
@@ -64,7 +67,7 @@ static void init_quadrature(void)
         }
 }
 
-void GTOzboys(double complex *f, double complex *pz, int mmax)
+void GTOzboys(double complex *f, double complex *pz, int mmax, double logfac)
 {
         double complex z = *pz;
         double a2 = creal(z) * creal(z) + cimag(z) * cimag(z);
@@ -75,7 +78,7 @@ void GTOzboys(double complex *f, double complex *pz, int mmax)
                 for (m = 0; m <= mmax; m++) f[m] = 0;
                 for (i = 0; i < npts[r]; i++) {
                         double t2 = nodes2[r][i];
-                        double complex g = weights[r][i] * cexp(-z * t2);
+                        double complex g = weights[r][i] * cexp(logfac - z * t2);
                         for (m = 0; m <= mmax; m++) {
                                 f[m] += g;
                                 g *= t2;
@@ -87,8 +90,8 @@ void GTOzboys(double complex *f, double complex *pz, int mmax)
         double complex rz = 1. / z;
         double complex ez = 0;
         double complex s = 0;
-        if (creal(z) < 700) {
-                ez = cexp(-z);
+        if (creal(z) - logfac < 700) {
+                ez = cexp(logfac - z);
                 double complex term = 1;
                 double last = 1;
                 s = 1;
@@ -100,7 +103,7 @@ void GTOzboys(double complex *f, double complex *pz, int mmax)
                         last = size;
                 }
         }
-        f[0] = .5 * csqrt(M_PI * rz) - .5 * ez * rz * s;
+        f[0] = .5 * exp(logfac) * csqrt(M_PI * rz) - .5 * ez * rz * s;
         for (m = 0; m < mmax; m++) {
                 f[m+1] = ((2*m+1) * f[m] - ez) * .5 * rz;
         }

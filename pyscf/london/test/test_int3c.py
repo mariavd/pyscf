@@ -93,6 +93,21 @@ class KnownValues(unittest.TestCase):
         v = int3c.get_nuc(mol, B * 0)
         self.assertLess(abs(v - mol.intor("int1e_nuc")).max(), 1e-10)
 
+    def test_strong_field_distant(self):
+        # exp(k^2/4p) alone would overflow here
+        for r in (24, 30, 60, 400):
+            mol = gto.M(atom="H 0 0 0; H 0 %d 0" % r, unit="B", verbose=0,
+                        basis={"H": [[0, [.03, 1]], [1, [.025, 1]]]})
+            auxmol = gto.fakemol_for_charges(np.array([[.3, r*.5, -.4], [0, 0, 0]]), .6)
+            dat = int3c.int3c2e(mol, auxmol, [0, 0, 1.])
+            self.assertTrue(np.isfinite(dat).all())
+        # The phase of the pair oscillates: far apart only the
+        # density on each atom is left
+        i, j = np.tril_indices(mol.nao)
+        self.assertLess(abs(dat[(i >= 4) & (j < 4)]).max(), 1e-14)
+        self.assertAlmostEqual(abs(dat[(i == 0) & (j == 0), 1]).max(),
+                               2*(.06*.6/.66/np.pi)**.5, 12)
+
 
 if __name__ == "__main__":
     print("Full Tests for London 3-center integrals")

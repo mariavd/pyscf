@@ -76,12 +76,16 @@ def int3c2e(mol, auxmol, B, origin=(0, 0, 0)):
 
 
 def get_nuc(mol, B, origin=(0, 0, 0)):
-    """Nuclear attraction <w| -sum_A Z_A/|r - R_A| |w> for point nuclei"""
+    """Nuclear attraction <w| -sum_A Z_A/|r - R_A| |w> for point nuclei or, with mol.nucmod,
+    nuclei with a Gaussian charge distribution"""
     if mol.has_ecp() or mol._pseudo:
         raise NotImplementedError("ECP with London orbitals")
     charges = mol.atom_charges()
     idx = charges != 0
-    fakemol = gto.fakemol_for_charges(mol.atom_coords()[idx])
+    zeta = np.full(mol.natm, 1e16)
+    gauss = mol._atm[:, gto.NUC_MOD_OF] == gto.NUC_GAUSS
+    zeta[gauss] = mol._env[mol._atm[gauss, gto.PTR_ZETA]]
+    fakemol = gto.fakemol_for_charges(mol.atom_coords()[idx], zeta[idx])
     v = -int3c2e(mol, fakemol, B, origin).dot(charges[idx])
     nao = mol.nao
     i, j = np.tril_indices(nao)

@@ -105,15 +105,15 @@ static void hermite_e(double complex e[LMAX_AO+1][LMAX_AO+1][2*LMAX_AO+1],
         }
 }
 
-/* Hermite Coulomb integrals up to degree l, times fac */
+/* Hermite Coulomb integrals up to degree l, times fac * exp(logfac) */
 static void hermite_r(double complex *r, double complex *buf, int l,
-                      double alpha, double complex *x, double fac)
+                      double alpha, double complex *x, double fac, double logfac)
 {
         double complex f[LMAX_TOT+1];
         double complex z = alpha * (x[0]*x[0] + x[1]*x[1] + x[2]*x[2]);
         double complex *r0 = r, *r1 = buf, *tmp;
         int m, n;
-        GTOzboys(f, &z, l);
+        GTOzboys(f, &z, l, logfac);
         for (m = 0; m <= l; m++) {
                 f[m] *= fac;
                 fac *= -2 * alpha;
@@ -144,10 +144,10 @@ void GTOint3c2e_london(double complex *out, int nbas, int naux_bas,
 {
         const size_t naux = aux_loc[naux_bas];
         const int npair = nbas * (nbas + 1) / 2;
-        int laux_max = 0;
+        int ncomp = 0;
         int k;
-        for (k = nbas; k < nbas + naux_bas; k++) {
-                laux_max = MAX(laux_max, BAS1(ANG_OF, k));
+        for (k = 0; k < nbas; k++) {
+                ncomp = MAX(ncomp, ao_loc[k+1] - ao_loc[k]);
         }
 
 #pragma omp parallel
@@ -162,7 +162,7 @@ void GTOint3c2e_london(double complex *out, int nbas, int naux_bas,
         double complex *hhalf = malloc(sizeof(double complex) * maxc*maxc*maxh);
         double complex *hsph = malloc(sizeof(double complex) * maxc*maxc*maxh);
         double complex *vh = malloc(sizeof(double complex) * maxh * (2*LMAX_AUX+1));
-        double complex *block = malloc(sizeof(double complex) * maxc*maxc * naux);
+        double complex *block = malloc(sizeof(double complex) * ncomp*ncomp * naux);
 
 #pragma omp for schedule(dynamic, 1)
         for (ij = npair - 1; ij >= 0; ij--) {
@@ -204,7 +204,9 @@ void GTOint3c2e_london(double complex *out, int nbas, int naux_bas,
                                 pc[d] = x + kv[d] * .5 / p * _Complex_I;
                                 hermite_e(ex[d], li, lj, p, pc[d]-ri[d], pc[d]-rj[d]);
                         }
-                        const double complex pref = cc * exp(-kk*.25/p) * cexp(kp0*_Complex_I);
+                        const double complex pref = cc * cexp(kp0*_Complex_I);
+                        /* goes with the Boys function, which grows as its inverse */
+                        const double logfac = -kk * .25 / p;
 
                         /* Hermite expansion of the Cartesian pair, then to AO components */
                         int ic = 0;
@@ -257,7 +259,7 @@ void GTOint3c2e_london(double complex *out, int nbas, int naux_bas,
                                         double fac = 2 * M_PI*M_PI*sqrt(M_PI) / (p*q*sqrt(p+q));
                                         fac *= env[BAS1(PTR_COEFF, kb) + kp];
                                         fac *= pow(-.5/q, lk);
-                                        hermite_r(rtuv, rbuf, lij+lk, p*q/(p+q), x, fac);
+                                        hermite_r(rtuv, rbuf, lij+lk, p*q/(p+q), x, fac, logfac);
                                         for (int kc = 0; kc < NCART(lk); kc++) {
                                                 /* htuv has the order of the Cartesian functions */
                                                 const int *tk3 = htuv[(lk > 0 ? NHERM(lk-1) : 0) + kc];

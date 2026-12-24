@@ -15,4 +15,4 @@
 
 #include <complex.h>
 
-void GTOzboys(double complex *f, double complex *pz, int mmax);
+void GTOzboys(double complex *f, double complex *pz, int mmax, double logfac);

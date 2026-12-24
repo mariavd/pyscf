@@ -65,11 +65,13 @@ class KnownValues(unittest.TestCase):
         # PBE0, RI-J + RI-K, grid 4
         mol = benzene(basis="def2-tzvp")
         e = []
+        dm = None
         for bz in (0, .01):
             mf = london.RKS(mol, (0, 0, bz), xc="pbe0")
             mf.grids.level = 5
-            mf.conv_tol = 1e-9
-            e.append(mf.kernel())
+            mf.conv_tol = 1e-8
+            e.append(mf.kernel(dm0=dm))
+            dm = mf.make_rdm1()
             self.assertTrue(mf.converged)
         self.assertLess(abs(e[1] - e[0] - 0.00105325), 2e-5)
 

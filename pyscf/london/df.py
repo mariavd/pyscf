@@ -27,6 +27,10 @@ from pyscf.london import int3c
 class LondonDF(lib.StreamObject):
     """
     _cderi[P,ij] = sum_Q (w_i^* w_j | Q) L^{-1}_{PQ} for i >= j, complex, in memory
+
+    The integrals are always kept in memory, also if they need more than
+    max_memory. They are evaluated again when the molecule, the field, the
+    gauge origin or the auxiliary basis has changed.
     """
     _keys = {"mol", "B", "origin", "auxbasis", "auxmol", "blockdim"}
 
@@ -35,12 +39,18 @@ class LondonDF(lib.StreamObject):
         self.stdout = mol.stdout
         self.verbose = mol.verbose
         self.max_memory = mol.max_memory
-        self.B = np.asarray(B, dtype=float)
-        self.origin = origin
+        self.B = np.array(B, dtype=float)
+        self.origin = np.array(origin, dtype=float)
         self.auxbasis = auxbasis
         self.auxmol = None
         self.blockdim = 240
         self._cderi = None
+        self._built_for = None
+
+    def _settings(self):
+        mol = self.mol
+        return (mol, mol.atom_coords().tolist(), np.asarray(self.B).tolist(),
+                np.asarray(self.origin).tolist(), self.auxbasis)
 
     def reset(self, mol=None):
         if mol is not None:
@@ -76,11 +86,12 @@ class LondonDF(lib.StreamObject):
         except scipy.linalg.LinAlgError:
             buf = _eig_decompose(mol, j2c, LINEAR_DEP_THR).dot(buf)
         self._cderi = np.asarray(buf, order="C").view(np.complex128)
+        self._built_for = self._settings()
         log.timer("London cderi", *t1)
         return self
 
     def get_naoaux(self):
-        if self._cderi is None:
+        if self._cderi is None or self._built_for != self._settings():
             self.build()
         return self._cderi.shape[0]
 
@@ -97,6 +108,9 @@ class LondonDF(lib.StreamObject):
         2*nao (two-component: J contains the spin-traced density).
 
         J_ij = sum (ij|kl) D_lk,  K_ij = sum (il|kj) D_lk
+
+        hermi=1 states that the matrices are Hermitian; an anti-Hermitian part
+        is then ignored.
         """
         dm = np.asarray(dm)
         nao = self.mol.nao
