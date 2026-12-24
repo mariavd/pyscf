@@ -22,7 +22,7 @@ density. LDA, GGA and global hybrids are available.
 
 import numpy as np
 from pyscf import lib
-from pyscf.dft import rks, gks
+from pyscf.dft import rks, uks, gks
 from pyscf.pbc.dft import numint as pnumint
 from pyscf.pbc.dft import numint2c as pnumint2c
 from pyscf.london import scf
@@ -67,6 +67,8 @@ class _LondonNumInt:
         """Electron density on the grid"""
         nao = mol.nao
         dm = np.asarray(dm)
+        if dm.ndim == 3:
+            dm = dm.sum(axis=0)
         if dm.shape[-1] == nao * 2:
             dm = dm[:nao, :nao] + dm[nao:, nao:]
         rho = [pnumint.eval_rho(mol, ao, dm, mask, "LDA", hermi=1)
@@ -162,6 +164,22 @@ class RKS(_LondonKS, scf.RHF, rks.RKS):
             raise ValueError("RKS needs a closed-shell molecule; use GKS")
         rks.RKS.__init__(self, mol, self.xc)
         self._numint = NumInt()
+
+
+class UKS(_LondonKS, scf.UHF, uks.UKS):
+    __doc__ = "Unrestricted Kohn-Sham DFT\n\n" + scf.UHF.__doc__
+
+    def _init_scf(self, mol):
+        uks.UKS.__init__(self, mol, self.xc)
+        self._numint = NumInt()
+
+    to_ghf = scf._LondonSCF._not_available
+
+    def to_gks(self):
+        """The same state as a GKS object"""
+        new = GKS(self.mol, self.B, self.xc, self.origin)
+        new.grids = self.grids.copy()
+        return self._to_two_component(new)
 
 
 class GKS(_LondonKS, scf.GHF, gks.GKS):

@@ -20,6 +20,7 @@ import os
 import numpy as np
 from pyscf import lib
 from pyscf.london.dft import eval_ao
+from pyscf.london.scf import spin_frame
 
 BLKSIZE = 8000
 
@@ -33,13 +34,16 @@ def eval_rho_j(mol, dm, coords, B, origin=(0, 0, 0)):
 
     Args:
         dm : density matrix of a calculation with London orbitals and the same
-            B and origin, (nao,nao) or (2*nao,2*nao)
+            B and origin, (nao,nao), (2,nao,nao) or (2*nao,2*nao). Fractional
+            occupation numbers are allowed.
 
     Returns:
         rho (ngrids), j (3,ngrids) in atomic units
     """
     nao = mol.nao
     dm = np.asarray(dm)
+    if dm.shape == (2, nao, nao):
+        dm = dm[0] + dm[1]
     if dm.shape == (nao*2, nao*2):
         dm = dm[:nao, :nao] + dm[nao:, nao:]
     if dm.shape != (nao, nao):
@@ -70,13 +74,17 @@ def eval_spin_j(mol, dm, coords, B, origin=(0, 0, 0)):
 
     Args:
         dm : density matrix of a two-component calculation with London orbitals
-            and the same B and origin, (2*nao,2*nao)
+            and the same B and origin, (2*nao,2*nao), or of an unrestricted
+            one, (2,nao,nao)
 
     Returns:
         s (3,ngrids), j (3,ngrids) in atomic units
     """
     nao = mol.nao
     dm = np.asarray(dm)
+    if dm.shape == (2, nao, nao):
+        u = spin_frame(B)
+        dm = sum(np.kron(np.outer(u[:, i], u[:, i].conj()), dm[i]) for i in (0, 1))
     if dm.shape != (nao*2, nao*2):
         raise ValueError("Two-component density matrix required")
     aa, ab, ba, bb = dm[:nao, :nao], dm[:nao, nao:], dm[nao:, :nao], dm[nao:, nao:]
