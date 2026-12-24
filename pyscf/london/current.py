@@ -29,7 +29,7 @@ def eval_rho_j(mol, dm, coords, B, origin=(0, 0, 0)):
 
     j = -(Re psi* p psi + A rho), the current of electrons (charge -1), summed
     over the occupied orbitals. The current of the spin magnetization, the curl
-    of the spin density, is not included.
+    of the spin density, is not included; see eval_spin_j.
 
     Args:
         dm : density matrix of a calculation with London orbitals and the same
@@ -59,6 +59,40 @@ def eval_rho_j(mol, dm, coords, B, origin=(0, 0, 0)):
             j[x, p0:p1] = -np.einsum("gi,gi->g", c, ao[x+1]).imag
             j[x, p0:p1] -= a[p0:p1, x] * rho[p0:p1]
     return rho, j
+
+
+def eval_spin_j(mol, dm, coords, B, origin=(0, 0, 0)):
+    """Spin density and the current of the spin magnetization at given points
+
+    s = psi^+ sigma psi, twice the density of the spin angular momentum, and
+    j = -1/2 curl s for electrons (charge -1, g = 2). The total current is the
+    sum of this current and the orbital current of eval_rho_j.
+
+    Args:
+        dm : density matrix of a two-component calculation with London orbitals
+            and the same B and origin, (2*nao,2*nao)
+
+    Returns:
+        s (3,ngrids), j (3,ngrids) in atomic units
+    """
+    nao = mol.nao
+    dm = np.asarray(dm)
+    if dm.shape != (nao*2, nao*2):
+        raise ValueError("Two-component density matrix required")
+    aa, ab, ba, bb = dm[:nao, :nao], dm[:nao, nao:], dm[nao:, :nao], dm[nao:, nao:]
+    coords = np.asarray(coords, dtype=float).reshape(-1, 3)
+    s = np.empty((3, len(coords)))
+    j = np.zeros((3, len(coords)))
+    for p0, p1 in lib.prange(0, len(coords), BLKSIZE):
+        ao = eval_ao(mol, coords[p0:p1], B, origin, deriv=1)
+        for k, p in enumerate((ab + ba, 1j*(ab - ba), aa - bb)):
+            c = ao[0].conj().dot(p.T)
+            s[k, p0:p1] = np.einsum("gi,gi->g", c, ao[0]).real
+            ds = [2 * np.einsum("gi,gi->g", c, ao[m+1]).real for m in range(3)]
+            # (curl s)_x = d_y s_z - d_z s_y
+            j[(k+1) % 3, p0:p1] -= .5 * ds[(k+2) % 3]
+            j[(k+2) % 3, p0:p1] += .5 * ds[(k+1) % 3]
+    return s, j
 
 
 # Turbomole orders real spherical functions as m = 0, 1, -1, 2, -2, ...
