@@ -99,13 +99,81 @@ class KnownValues(unittest.TestCase):
             # the diamagnetic energy is about B^2/4
             self.assertAlmostEqual(e, ref.e_tot - b/2, 6)
 
+    def test_mgga_zero_field(self):
+        mol = water()
+        for xc in ("tpss", "tpssh", "r2scan"):
+            ref = dft.RKS(mol, xc=xc).density_fit(auxbasis="def2-universal-jkfit")
+            ref.conv_tol = 1e-10
+            e0 = ref.kernel()
+            for method in (london.RKS, london.UKS, london.GKS):
+                self.assertAlmostEqual(run(method, mol, (0, 0, 0), xc=xc).e_tot, e0, 8)
+
+    def test_mgga_potential(self):
+        # the matrix is the derivative of the energy, including the term of
+        # the paramagnetic current density
+        mol = water(charge=1, spin=1)
+        mf = london.UKS(mol, (.05, -.1, .2), xc="tpss")
+        mf.grids.level = 2
+        mf.max_cycle = 3
+        mf.kernel()
+        dm = np.asarray(mf.make_rdm1())
+        rng = np.random.default_rng(0)
+        d = rng.normal(size=dm.shape) + 1j * rng.normal(size=dm.shape)
+        d = (d + d.conj().transpose(0, 2, 1)) * 1e-2
+        ni = mf._numint
+        v = ni.nr_uks(mol, mf.grids, "tpss", dm)[2]
+        e = [ni.nr_uks(mol, mf.grids, "tpss", dm + h * d)[1] for h in (1e-4, -1e-4)]
+        self.assertAlmostEqual((e[0] - e[1]) / 2e-4, np.einsum("sij,sji->", v, d).real, 8)
+        dm = dm[0] * 2
+        e1, v1 = ni.nr_rks(mol, mf.grids, "tpss", dm)[1:]
+        e2, v2 = ni.nr_uks(mol, mf.grids, "tpss", (dm * .5, dm * .5))[1:]
+        self.assertAlmostEqual(e1, e2, 12)
+        self.assertAlmostEqual(abs(v1 - v2[0]).max(), 0, 12)
+
+    def test_mgga_shift(self):
+        # tau - |j_p|^2/(2 rho) does not depend on the gauge origin
+        B = (.02, .03, -.05)
+        for xc in ("tpss", "tpssh"):
+            e0 = run(london.RKS, water(), B, xc=xc).e_tot
+            mol = water(shift=(20, -30, 40))
+            self.assertAlmostEqual(run(london.RKS, mol, B, xc=xc).e_tot, e0, 8)
+            mf = run(london.RKS, water(), B, xc=xc, origin=(5, 5, -9))
+            self.assertAlmostEqual(mf.e_tot, e0, 8)
+            self.assertAlmostEqual(run(london.GKS, water(), B, xc=xc).e_tot, e0, 8)
+            self.assertAlmostEqual(run(london.UKS, water(), B, xc=xc).e_tot, e0, 8)
+
+    def test_mgga_turbomole(self):
+        # Turbomole 8.0.1, TPSSh, RI-JK, grid 7, tilted field of 0.1 au
+        B = .1 * np.array([2, 3, -5]) / 38**.5
+        mf = london.RKS(water(), B, xc="tpssh")
+        mf.grids.level = 5
+        mf.conv_tol = 1e-10
+        self.assertAlmostEqual(mf.kernel(), -76.33946572551, 5)
+
+    def test_mgga_atom(self):
+        # The energy of an atom does not depend on the direction of the field,
+        # and UKS and GKS give the same energy for the same state
+        mol = gto.M(atom="B", spin=1, basis="def2-svp", verbose=0)
+        e = []
+        for axis in ((0, 0, 1), (1, 1, 1)):
+            B = .2 * np.array(axis) / np.linalg.norm(axis)
+            mf = run(london.UKS, mol, B, xc="tpss")
+            e.append(mf.e_tot)
+            g = mf.to_gks()
+            self.assertAlmostEqual(g.energy_tot(), e[-1], 8)
+            f = g.get_fock()
+            c = g.mo_coeff[:, g.mo_occ > 0]
+            v = g.mo_coeff[:, g.mo_occ == 0]
+            self.assertLess(abs(v.conj().T.dot(f).dot(c)).max(), 1e-4)
+        self.assertAlmostEqual(e[0], e[1], 7)
+
     def test_unsupported(self):
         mol = water()
         for method in (london.RKS, london.GKS):
-            for xc in ("tpss", "camb3lyp", "wb97x-v"):
+            for xc in ("mgga_x_br89", "camb3lyp", "wb97x-v"):
                 self.assertRaises(NotImplementedError, method, mol, (0, 0, .01), xc)
             mf = method(mol, (0, 0, .01), xc="pbe")
-            mf.xc = "tpss"
+            mf.xc = "camb3lyp"
             self.assertRaises(NotImplementedError, mf.kernel)
         mf = london.GKS(mol, (0, 0, .01), xc="pbe")
         mf.collinear = "mcol"
