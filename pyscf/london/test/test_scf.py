@@ -101,6 +101,14 @@ class KnownValues(unittest.TestCase):
         h = gto.M(atom="H", spin=1, verbose=0)
         self.assertRaises(ValueError, london.RHF, h, [0, 0, .1])
 
+    def test_open_shell_ground_state(self):
+        # The lower Zeeman level is found also in a weak field of any direction
+        mol = gto.M(atom="H", spin=1, basis="def2-svp", verbose=0)
+        e0 = scf.UHF(mol).density_fit(auxbasis="def2-universal-jkfit").kernel()
+        for axis in ((0, 0, 1), (0, 1, 0), (-1, 0, 0), (1, 1, 1), (1, 1, -1)):
+            B = 1e-3 * np.array(axis) / np.linalg.norm(axis)
+            self.assertAlmostEqual(run(london.GHF, mol, B).e_tot, e0 - 5e-4, 6)
+
 
 if __name__ == "__main__":
     print("Full Tests for London SCF")

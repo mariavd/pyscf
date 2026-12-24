@@ -131,6 +131,20 @@ class GHF(_LondonSCF, ghf.GHF):
     def _init_scf(self, mol):
         ghf.GHF.__init__(self, mol)
 
+    def get_init_guess(self, mol=None, key="minao", **kwargs):
+        """Unpaired spins (mol.spin) start antiparallel to the field, in the
+        lower Zeeman level. In a weak field the iterations would otherwise
+        converge to either level."""
+        dm = super().get_init_guess(mol, key, **kwargs)
+        b = np.linalg.norm(self.B)
+        if b == 0 or key.lower() in ("1e", "hcore"):
+            return dm
+        mol = self.mol if mol is None else mol
+        nao = mol.nao
+        bx, by, bz = self.B / b * mol.spin / max(mol.nelectron, 1)
+        spin = np.array([[1 - bz, -bx + 1j*by], [-bx - 1j*by, 1 + bz]])
+        return np.kron(spin * .5, dm[:nao, :nao] + dm[nao:, nao:])
+
     def get_hcore(self, mol=None):
         """hcore + B.s"""
         if mol is None:

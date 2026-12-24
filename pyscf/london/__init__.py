@@ -23,3 +23,4 @@ Conventions (atomic units)::
 """
 
 from pyscf.london.scf import RHF, GHF
+from pyscf.london.dft import RKS, GKS
