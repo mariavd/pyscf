@@ -21,7 +21,8 @@ Conventions (atomic units)::
     H = 1/2 (p + A)^2 + B.s,  A(r) = 1/2 B x (r - O)
     w_mu(r) = chi_mu(r) exp(-i A_mu.r),  A_mu = 1/2 B x (R_mu - O)
 
-RHF and RKS have closed shells, UHF and UKS a fixed number of alpha electrons
+LDA, GGA, meta-GGA (with tau - |j_p|^2/(2 rho), as in cTPSS) and global hybrid
+functionals. RHF and RKS have closed shells, UHF and UKS a fixed number of alpha electrons
 (spin against the field) and beta electrons, GHF and GKS a free spin direction.
 follow_orbitals and occupy_blocks select a state other than the lowest one.
 """

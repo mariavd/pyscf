@@ -16,8 +16,16 @@
 
 """Kohn-Sham DFT in a uniform finite magnetic field with London orbitals
 
-The functionals are the ordinary ones: they do not depend on the current
-density. LDA, GGA and global hybrids are available.
+LDA, GGA, meta-GGA and their global hybrids are available. LDA and GGA are the
+ordinary functionals: they do not depend on the current density. In a meta-GGA
+the kinetic energy density of each spin is replaced by
+
+    tau - |j_p|^2 / (2 rho),    j_p = Im sum_i psi_i^* grad psi_i
+
+(Dobson; the form used in cTPSS, Tao and Perdew, Phys. Rev. Lett. 95, 196403
+(2005), Bates and Furche, J. Chem. Phys. 137, 164105 (2012)), which does not
+depend on the gauge origin. The functional then depends on the paramagnetic
+current density j_p, and the Kohn-Sham matrix has the corresponding term.
 """
 
 import numpy as np
@@ -77,8 +85,90 @@ class _LondonNumInt:
         return np.hstack(rho)
 
 
+def _mgga_variables(ao, dm):
+    """rho, grad rho, tau - |j_p|^2/(2 rho) of one spin (5,ngrids), and j_p/rho
+    and |j_p|^2/(2 rho^2) for the potential, for a hermitian density matrix"""
+    x = ao[0].conj().dot(dm.T)                  # sum_nu chi_nu^* D_mu,nu
+    rho = np.empty((5, ao.shape[1]))
+    rho[0] = np.einsum("gi,gi->g", ao[0], x).real
+    jp = np.empty((3, ao.shape[1]))
+    tau = 0
+    for a in range(3):
+        y = np.einsum("gi,gi->g", ao[a+1], x)
+        rho[a+1] = 2 * y.real
+        jp[a] = y.imag
+        tau += np.einsum("gi,gi->g", ao[a+1].conj().dot(dm.T), ao[a+1]).real
+    # the correction vanishes with the density: |j_p|^2/rho <= 2 tau
+    ok = rho[0] > RHO_CUTOFF
+    u = np.zeros_like(jp)
+    u[:, ok] = jp[:, ok] / rho[0, ok]
+    u2 = .5 * np.einsum("ag,ag->g", u, u)
+    rho[4] = .5 * tau - u2 * rho[0]
+    return rho, u, u2
+
+
+def _mgga_vmat(ao, wv, u, u2):
+    """Matrix of the potential of one spin. wv: weights times the derivatives
+    of the functional with respect to rho, grad rho and the kinetic energy
+    density (5,ngrids)"""
+    aow = ao[0] * (.5 * (wv[0] + wv[4] * u2))[:, None]
+    for a in range(3):
+        # derivative with respect to j_p: -v_tau j_p/rho
+        aow += ao[a+1] * (wv[a+1] + .5j * wv[4] * u[a])[:, None]
+    v = ao[0].conj().T.dot(aow)
+    v = v + v.conj().T
+    for a in range(3):
+        v += ao[a+1].conj().T.dot(ao[a+1] * (.5 * wv[4])[:, None])
+    return v
+
+
+RHO_CUTOFF = 1e-14
+
+
 class NumInt(_LondonNumInt, pnumint.NumInt):
     """Numerical integration for London orbitals"""
+
+    def _check_mgga(self, xc_code):
+        if any(x in xc_code.upper() for x in ("CC06", "CS", "BR89", "MK00")):
+            raise NotImplementedError("Laplacian in the meta-GGA %s" % xc_code)
+
+    def nr_rks(self, mol, grids, xc_code, dms, relativity=0, hermi=1,
+               kpt=None, kpts_band=None, max_memory=2000, verbose=None):
+        if self._xc_type(xc_code) != "MGGA":
+            return super().nr_rks(mol, grids, xc_code, dms, relativity, hermi,
+                                  np.zeros(3), kpts_band, max_memory, verbose)
+        n, exc, v = self.nr_uks(mol, grids, xc_code, (np.asarray(dms) * .5,) * 2,
+                                relativity, hermi, None, None, max_memory, verbose)
+        return n.sum(), exc, (v[0] + v[1]) * .5
+
+    def nr_uks(self, mol, grids, xc_code, dms, relativity=0, hermi=1,
+               kpt=None, kpts_band=None, max_memory=2000, verbose=None):
+        if self._xc_type(xc_code) != "MGGA":
+            return super().nr_uks(mol, grids, xc_code, dms, relativity, hermi,
+                                  np.zeros(3), kpts_band, max_memory, verbose)
+        self._check_mgga(xc_code)
+        dma, dmb = dms
+        dma, dmb = np.asarray(dma), np.asarray(dmb)
+        if dma.ndim != 2:
+            raise NotImplementedError("several density matrices with a meta-GGA")
+        same = dma is dmb
+        nao = mol.nao
+        nelec = np.zeros(2)
+        excsum = 0
+        vmat = np.zeros((2, nao, nao), dtype=np.complex128)
+        for ao, _, mask, weight, coords in self.block_loop(mol, grids, nao, 1,
+                                                           max_memory=max_memory):
+            var = [_mgga_variables(ao, dma)]
+            var.append(var[0] if same else _mgga_variables(ao, dmb))
+            rho = np.array([var[0][0], var[1][0]])
+            exc, vxc = self.eval_xc_eff(xc_code, rho, 1, xctype="MGGA", spin=1)[:2]
+            den = rho[:, 0] * weight
+            nelec += den.sum(axis=1)
+            excsum += den.sum(axis=0).dot(exc)
+            wv = weight * vxc
+            vmat[0] += _mgga_vmat(ao, wv[0], *var[0][1:])
+            vmat[1] = vmat[0] if same else vmat[1] + _mgga_vmat(ao, wv[1], *var[1][1:])
+        return nelec, excsum, vmat
 
 
 class NumInt2C(_LondonNumInt, pnumint2c.NumInt2C):
@@ -127,8 +217,12 @@ class _LondonKS:
     def _set_numint(self):
         """Check the functional and copy the field to the integrator"""
         ni = self._numint
-        if ni._xc_type(self.xc) not in ("HF", "LDA", "GGA"):
+        xctype = ni._xc_type(self.xc)
+        if xctype not in ("HF", "LDA", "GGA", "MGGA"):
             raise NotImplementedError("Functional %s with London orbitals" % self.xc)
+        if xctype == "MGGA":
+            ni._to_numint1c()._check_mgga(self.xc) if hasattr(ni, "_to_numint1c") \
+                else ni._check_mgga(self.xc)
         if ni.rsh_coeff(self.xc)[0] != 0:
             raise NotImplementedError("Range-separated functional %s with London orbitals"
                                       % self.xc)
