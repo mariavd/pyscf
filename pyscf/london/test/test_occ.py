@@ -186,6 +186,15 @@ class KnownValues(unittest.TestCase):
         self.assertRaises(ValueError, london.UHF(mol, (.1, 0, 0)).occupy_blocks, {5: (4, 3)})
         self.assertRaises(NotImplementedError, london.GHF(mol, (.1, 0, 0)).occupy_blocks, {1: 7})
         self.assertRaises(ValueError, london.UHF(mol, (.1, 0, 0)).follow_orbitals)
+        # the state to follow must have the electrons of the calculation
+        h2 = gto.M(atom='H 0 0 0; H 0 0 1.4', unit='B', basis='sto-3g', verbose=0)
+        r = london.RHF(h2, (.03, -.02, .05)).run()
+        self.assertRaises(ValueError, r.follow_orbitals, r.mo_coeff, [2, 2])
+        self.assertRaises(ValueError, r.follow_orbitals, r.mo_coeff, [0, 0])
+        ion = gto.M(atom='H 0 0 0; H 0 0 1.4', unit='B', basis='sto-3g', charge=1, spin=1, verbose=0)
+        u = london.UHF(ion, (.03, -.02, .05)).run()
+        self.assertRaises(ValueError, u.follow_orbitals, u.mo_coeff, u.mo_occ[::-1])
+        u.follow_orbitals(u.mo_coeff, u.mo_occ)
 
 
 if __name__ == "__main__":
