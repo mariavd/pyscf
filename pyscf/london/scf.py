@@ -154,6 +154,17 @@ class _LondonSCF:
         full = 2 if isinstance(self, hf.RHF) else 1
         if not np.all((mo_occ == 0) | (mo_occ == full)):
             raise ValueError("Fractional occupation numbers cannot be followed")
+        # as in occupy_blocks: the state followed has the electrons of this
+        # calculation, per spin for UHF and UKS
+        if isinstance(self, uhf.UHF):
+            nelec = tuple(int(x) for x in self.nelec)
+        elif isinstance(self, ghf.GHF):
+            nelec = (self.mol.nelectron,)
+        else:
+            nelec = (self.mol.nelectron // 2,)
+        nocc = tuple(int(x) for x in np.atleast_2d(mo_occ > 0).sum(axis=1))
+        if nocc != nelec:
+            raise ValueError("%s occupied orbitals to follow, expected %s" % (nocc, nelec))
         self._follow = (mo_coeff.copy(), mo_occ.copy(), bool(update))
         self._blocks = None
         return self
