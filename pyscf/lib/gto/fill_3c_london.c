@@ -40,7 +40,6 @@
 #define LMAX_TOT (2*LMAX_AO + LMAX_AUX)
 #define NHERM(l) (((l)+1)*((l)+2)*((l)+3)/6)
 #define NCART(l) (((l)+1)*((l)+2)/2)
-#define CUTOFF   1e-16
 #define MAX(x, y) ((x) > (y) ? (x) : (y))
 #define BAS1(slot, i) bas[BAS_SLOTS*(i)+(slot)]
 
@@ -195,7 +194,9 @@ void GTOint3c2e_london(double complex *out, int nbas, int naux_bas,
                 for (jp = 0; jp < BAS1(NPRIM_OF, jsh); jp++) {
                         const double p = ai[ip] + aj[jp];
                         const double cc = ci[ip] * cj[jp] * exp(-ai[ip]*aj[jp]/p * rr);
-                        if (fabs(cc) < CUTOFF) continue;
+                        /* no screening by the size of cc: the normalization of a diffuse
+                         * function of high angular momentum is tiny, its integrals are not */
+                        if (cc == 0) continue;
                         double complex pc[3];
                         double kp0 = 0;
                         for (d = 0; d < 3; d++) {
