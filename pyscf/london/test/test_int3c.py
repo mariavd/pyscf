@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import math
 import unittest
 import numpy as np
 from pyscf import gto, dft, df, lib
@@ -107,6 +108,31 @@ class KnownValues(unittest.TestCase):
         self.assertLess(abs(dat[(i >= 4) & (j < 4)]).max(), 1e-14)
         self.assertAlmostEqual(abs(dat[(i == 0) & (j == 0), 1]).max(),
                                2*(.06*.6/.66/np.pi)**.5, 12)
+
+    def test_diffuse_high_l(self):
+        # the normalization of these functions is tiny, their integrals are not:
+        # exact attraction of a normalized function to a charge at its centre
+        for l in range(7):
+            for a in (.001, .002, .005, .1):
+                mol = gto.M(atom="He", basis={"He": [[l, (a, 1)]]}, verbose=0)
+                v = int3c.get_nuc(mol, np.zeros(3))
+                ref = -2 * (2 * a) ** .5 * math.gamma(l + 1) / math.gamma(l + 1.5)
+                self.assertLess(abs(v - ref * np.eye(mol.nao)).max(), 1e-10)
+        mol = gto.M(atom="He", basis={"He": [[4, (.001, 1)]]}, verbose=0)
+        auxmol = gto.fakemol_for_charges(np.zeros((1, 3)), .01)
+        i, j = np.tril_indices(mol.nao)
+        ref = df.incore.aux_e2(mol, auxmol, "int3c2e", aosym="s2ij")
+        self.assertGreater(abs(ref).max(), .02)
+        self.assertLess(abs(int3c.int3c2e(mol, auxmol, np.zeros(3)) - ref).max(), 1e-11)
+
+    def test_continuous_in_exponent(self):
+        # no jump where a product of prefactors used to be cut off
+        for l in range(3, 7):
+            v = []
+            for a in np.geomspace(.0005, .2, 25):
+                mol = gto.M(atom="He", basis={"He": [[l, (a, 1)]]}, verbose=0)
+                v.append(int3c.get_nuc(mol, np.zeros(3))[0, 0].real / a ** .5)
+            self.assertLess(np.ptp(v), 1e-9)
 
 
 if __name__ == "__main__":

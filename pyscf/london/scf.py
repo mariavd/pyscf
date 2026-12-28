@@ -15,12 +15,14 @@
 
 """Hartree-Fock in a uniform finite magnetic field with London orbitals"""
 
+import hashlib
 import numpy as np
 import scipy.linalg
+from pyscf import lib
 from pyscf.lib import logger
 from pyscf.scf import hf, uhf, ghf
 from pyscf.london import int1e, int3c, symm
-from pyscf.london.df import LondonDF
+from pyscf.london.df import LondonDF, mol_settings
 
 
 class _LondonSCF:
@@ -37,10 +39,18 @@ class _LondonSCF:
     chooses the occupation numbers itself and overrides both of them. For UHF
     and UKS it needs fix_spin=True to keep the numbers of alpha and beta
     electrons, because the orbital energies contain the Zeeman energy.
+
+    The orbitals and the energy belong to the settings of the last kernel().
+    After a change of the field, the molecule or another setting, converged and
+    e_tot are still those of the old calculation until kernel() runs again;
+    check_solution() tells the two cases apart.
     """
     _keys = {"B", "origin", "with_df"}
     _follow = None
     _blocks = None
+    _solved = None
+    # for code that expects field-free orbitals and has to refuse these
+    london_orbitals = True
 
     @property
     def B(self):
@@ -48,14 +58,19 @@ class _LondonSCF:
 
     @B.setter
     def B(self, val):
-        val = np.array(val, dtype=float)
-        if val.shape != (3,):
-            raise ValueError("B must be a vector with 3 components")
-        self._B = val
+        self._B = int1e.real_vector(val, "B")
+
+    @property
+    def origin(self):
+        return self._origin
+
+    @origin.setter
+    def origin(self, val):
+        self._origin = int1e.real_vector(val, "origin")
 
     def __init__(self, mol, B, origin=(0, 0, 0)):
         self.B = B
-        self.origin = np.array(origin, dtype=float)
+        self.origin = origin
         self.with_df = LondonDF(mol, self.B, self.origin)
         self._init_scf(mol)
         # get_jk is not incremental
@@ -63,7 +78,65 @@ class _LondonSCF:
 
     def build(self, mol=None):
         self._sync_df()
+        self._nocc()
         return super().build(mol)
+
+    def scf(self, dm0=None, **kwargs):
+        self._solved = None
+        return super().scf(dm0, **kwargs)
+
+    kernel = lib.alias(scf, alias_name="kernel")
+
+    def _finalize(self):
+        super()._finalize()
+        self._solved = self._solution()
+        return self
+
+    def _model(self):
+        """The settings that define the calculation, by value"""
+        return {"molecule": (mol_settings(self.mol), self.mol.nelectron),
+                "field": self.B.tolist(),
+                "gauge origin": self.origin.tolist(),
+                "auxiliary basis": self._sync_df()._settings()[-2:],
+                "number of electrons": self._nocc(),
+                "Coulomb operator": self.mol.omega}
+
+    def _solution(self):
+        orbitals = hashlib.sha256()
+        for x in (self.mo_coeff, self.mo_occ):
+            orbitals.update(np.ascontiguousarray(x).tobytes())
+        return dict(self._model(), orbitals=orbitals.digest())
+
+    def check_solution(self):
+        """Raise RuntimeError unless the orbitals are the converged result of
+        kernel() for the present settings.
+
+        A new gauge origin counts as a change, although the coefficients of
+        London orbitals would remain valid. Orbitals set by hand or read from a
+        checkpoint file are refused too: they do not carry their settings.
+        """
+        if not self.converged or self.mo_coeff is None or self.mo_occ is None:
+            raise RuntimeError("The SCF calculation has not converged")
+        if self._solved is None:
+            raise RuntimeError("The orbitals are not the result of kernel()")
+        now = self._solution()
+        changed = [k for k in now if now[k] != self._solved.get(k)]
+        if changed:
+            raise RuntimeError("Changed after the SCF calculation: %s. Run kernel() again."
+                               % ", ".join(changed))
+        return self
+
+    def _nocc(self):
+        """Numbers of occupied orbitals: (alpha, beta) for UHF and UKS, otherwise
+        one number. They have to add up to the electrons of the molecule."""
+        n = self.mol.nelectron
+        if isinstance(self, uhf.UHF):
+            nelec = tuple(self.nelec)
+            if len(nelec) != 2 or any(x != int(x) or x < 0 for x in nelec) or sum(nelec) != n:
+                raise ValueError("nelec = %s for a molecule with %d electrons; ions are made "
+                                 "with mol.charge" % (nelec, n))
+            return tuple(int(x) for x in nelec)
+        return (n,) if isinstance(self, ghf.GHF) else (n // 2,)
 
     def _sync_df(self):
         """mol, B or origin may have been modified after initialization. The
@@ -71,13 +144,13 @@ class _LondonSCF:
         mydf = self.with_df
         mydf.mol = self.mol
         mydf.B = self.B.copy()
-        mydf.origin = np.array(self.origin, dtype=float)
+        mydf.origin = self.origin.copy()
         return mydf
 
     def copy(self):
         new = super().copy()
         new.B = self.B
-        new.origin = np.array(self.origin, dtype=float)
+        new.origin = self.origin
         new.with_df = self.with_df.copy()
         return new
 
@@ -136,8 +209,17 @@ class _LondonSCF:
         with the given occupied orbitals (default: the present ones) instead of
         those of lowest energy.
 
-        The reference can come from another field strength, geometry or
-        occupation pattern in the same basis set. With update=True the
+        The coefficients are compared as they are, in the overlap matrix of this
+        calculation: the reference must be expressed in the London orbitals of
+        this field and geometry. A reference from another occupation pattern
+        always is. One from another field strength or geometry is only an
+        approximation, good for small steps, because the phases of the London
+        orbitals differ; for an atom or a linear molecule on a line along the
+        field through the gauge origin there are no phases. When all atoms move
+        by a vector d, multiply the coefficients of the functions of each atom
+        by exp(i d.A_mu) first, with A_mu = int1e.atom_phases(mol, B, origin) of
+        the old geometry. Compare the energy and the occupied orbitals with
+        those of the previous step in any case. With update=True the
         reference is replaced by the occupied orbitals of each iteration; the
         state can then drift away from it. mf.aufbau() returns to the orbitals
         of lowest energy.
@@ -154,20 +236,23 @@ class _LondonSCF:
         full = 2 if isinstance(self, hf.RHF) else 1
         if not np.all((mo_occ == 0) | (mo_occ == full)):
             raise ValueError("Fractional occupation numbers cannot be followed")
-        # as in occupy_blocks: the state followed has the electrons of this
-        # calculation, per spin for UHF and UKS
-        if isinstance(self, uhf.UHF):
-            nelec = tuple(int(x) for x in self.nelec)
-        elif isinstance(self, ghf.GHF):
-            nelec = (self.mol.nelectron,)
-        else:
-            nelec = (self.mol.nelectron // 2,)
-        nocc = tuple(int(x) for x in np.atleast_2d(mo_occ > 0).sum(axis=1))
-        if nocc != nelec:
-            raise ValueError("%s occupied orbitals to follow, expected %s" % (nocc, nelec))
+        self._check_followed(mo_occ)
         self._follow = (mo_coeff.copy(), mo_occ.copy(), bool(update))
         self._blocks = None
         return self
+
+    def _check_followed(self, mo_occ):
+        # as in occupy_blocks: the state followed has the electrons of this
+        # calculation, per spin for UHF and UKS
+        nocc = tuple(int(x) for x in np.atleast_2d(mo_occ > 0).sum(axis=1))
+        if nocc != self._nocc():
+            raise ValueError("%s occupied orbitals to follow, expected %s" % (nocc, self._nocc()))
+
+    def _check_blocks(self, blocks):
+        total = tuple(sum(x) for x in zip(*blocks.values()))
+        if total != self._nocc():
+            raise ValueError("%s occupied orbitals in the blocks, expected %s"
+                             % (total, self._nocc()))
 
     def occupy_blocks(self, nocc):
         """Fix the number of occupied orbitals of each symmetry.
@@ -188,11 +273,10 @@ class _LondonSCF:
             n = tuple(n) if unrestricted else (n,)
             if len(n) != (2 if unrestricted else 1) or any(x != int(x) or x < 0 for x in n):
                 raise ValueError("Occupation %s of the block %s" % (nocc[key], key))
+            if key != int(key):
+                raise ValueError("The label of a block is an integer, not %s" % key)
             blocks[int(key)] = tuple(int(x) for x in n)
-        total = tuple(sum(x) for x in zip(*blocks.values()))
-        nelec = tuple(self.nelec) if unrestricted else (self.mol.nelectron // 2,)
-        if total != nelec:
-            raise ValueError("%s occupied orbitals in the blocks, expected %s" % (total, nelec))
+        self._check_blocks(blocks)
         unknown = set(blocks) - set(symm.block_basis(self.mol, self.B, self.origin))
         if unknown:
             raise ValueError("No orbitals of symmetry %s" % sorted(unknown))
@@ -206,10 +290,18 @@ class _LondonSCF:
         return self
 
     def get_occ(self, mo_energy=None, mo_coeff=None):
-        if self._follow is None and self._blocks is None:
-            return super().get_occ(mo_energy, mo_coeff)
         if mo_energy is None:
             mo_energy = self.mo_energy
+        # nelec or the molecule may have changed since the state was chosen
+        if max(self._nocc()) > np.shape(mo_energy)[-1]:
+            raise ValueError("%s occupied orbitals in a basis of %d functions"
+                             % (self._nocc(), np.shape(mo_energy)[-1]))
+        if self._follow is None and self._blocks is None:
+            return super().get_occ(mo_energy, mo_coeff)
+        if self._follow is not None:
+            self._check_followed(self._follow[1])
+        else:
+            self._check_blocks(self._blocks)
         if mo_coeff is None:
             mo_coeff = self.mo_coeff
         e, c = np.asarray(mo_energy), np.asarray(mo_coeff)
@@ -269,6 +361,9 @@ class _LondonSCF:
     to_rhf = to_uhf = to_ghf = to_rks = to_uks = to_gks = to_ks = _not_available
     convert_from_ = to_gpu = _not_available
     init_guess_by_chkfile = init_guess_by_sap = init_guess_by_vsap = _not_available
+    # added to the parent classes by the extension pyscf-properties
+    NMR = NSR = SSC = HFC = EFG = ESR = GTensor = ZFS = _not_available
+    Magnetizability = Polarizability = RotationalGTensor = _not_available
     PCM = COSMO = ddCOSMO = DDCOSMO = ddPCM = DDPCM = SMD = QMMM = _not_available
     Hessian = MP2 = DFMP2 = CISD = CCSD = CASCI = CASSCF = _not_available
 
@@ -333,13 +428,20 @@ class UHF(_LondonSCF, uhf.UHF):
     def _to_two_component(self, new):
         u = spin_frame(self.B)
         new.with_df = self.with_df.copy()
-        new.converged, new.e_tot = self.converged, self.e_tot
+        try:
+            self.check_solution()
+            valid = True
+        except RuntimeError:
+            valid = False
+        new.converged, new.e_tot = valid, self.e_tot
         if self.mo_coeff is not None:
             e = np.hstack(self.mo_energy)
             idx = np.argsort(e, kind="stable")
             new.mo_energy = e[idx]
             new.mo_occ = np.hstack(self.mo_occ)[idx]
             new.mo_coeff = np.hstack([np.kron(u[:, i:i+1], self.mo_coeff[i]) for i in (0, 1)])[:, idx]
+            if valid:
+                new._solved = new._solution()
         return new
 
     def to_ghf(self):

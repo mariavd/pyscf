@@ -209,6 +209,8 @@ class NumInt2C(_LondonNumInt, pnumint2c.NumInt2C):
 
 
 class _LondonKS:
+    _grids_for = None
+
     def __init__(self, mol, B, xc="LDA,VWN", origin=(0, 0, 0)):
         self.xc = xc
         super().__init__(mol, B, origin)
@@ -233,18 +235,34 @@ class _LondonKS:
 
     def build(self, mol=None):
         self._set_numint()
-        if self.grids.mol is not self.mol:
-            self.grids.reset(self.mol)
+        self._sync_grids()
         return super().build(mol)
+
+    def _sync_grids(self):
+        """New grid points if the atoms have moved, also when mol was modified in
+        place"""
+        atoms = (self.mol.atom_coords().tobytes(), self.mol.atom_charges().tobytes())
+        grids, before = self._grids_for or (None, None)
+        if self.grids.mol is not self.mol or (grids is self.grids and before != atoms):
+            self.grids.reset(self.mol)
+        self._grids_for = (self.grids, atoms)
+
+    def _model(self):
+        grids = self.grids
+        return dict(super()._model(), functional=(self.xc, self.nlc),
+                    grid=(grids.level, repr(grids.atom_grid), str(grids.prune)))
 
     def get_veff(self, *args, **kwargs):
         self._set_numint()
+        self._sync_grids()
         return super().get_veff(*args, **kwargs)
 
     def copy(self):
         new = super().copy()
         new._numint = self._numint.copy()
         new.grids = self.grids.copy()
+        if self._grids_for is not None and self._grids_for[0] is self.grids:
+            new._grids_for = (new.grids, self._grids_for[1])
         return new
 
     to_hf = scf._LondonSCF._not_available
