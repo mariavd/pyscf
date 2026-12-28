@@ -15,13 +15,21 @@
 
 """Density fitting with London orbitals: complex 3-index integrals, real auxiliary basis"""
 
+import pickle
 import numpy as np
 import scipy.linalg
-from pyscf import lib
+from pyscf import gto, lib
 from pyscf.df import addons
 from pyscf.df.incore import _eig_decompose, LINEAR_DEP_THR
 from pyscf.lib import logger
-from pyscf.london import int3c
+from pyscf.london import int1e, int3c
+
+
+def mol_settings(mol):
+    """The atoms and basis functions of mol by value. mol.set_geom_ and mol.build
+    modify the object in place, its identity does not tell."""
+    return (mol._atm.tobytes(), mol._bas.tobytes(), mol._env[gto.PTR_ENV_START:].tobytes(),
+            bool(mol.cart))
 
 
 class LondonDF(lib.StreamObject):
@@ -39,8 +47,8 @@ class LondonDF(lib.StreamObject):
         self.stdout = mol.stdout
         self.verbose = mol.verbose
         self.max_memory = mol.max_memory
-        self.B = np.array(B, dtype=float)
-        self.origin = np.array(origin, dtype=float)
+        self.B = int1e.real_vector(B, "B")
+        self.origin = int1e.real_vector(origin, "origin")
         self.auxbasis = auxbasis
         self.auxmol = None
         self.blockdim = 240
@@ -48,9 +56,17 @@ class LondonDF(lib.StreamObject):
         self._built_for = None
 
     def _settings(self):
+        """Everything the integrals depend on, by value"""
         mol = self.mol
-        return (mol, mol.atom_coords().tolist(), np.asarray(self.B).tolist(),
-                np.asarray(self.origin).tolist(), self.auxbasis)
+        # without auxbasis the name of the orbital basis selects the auxiliary basis
+        aux = mol.basis if self.auxbasis is None else self.auxbasis
+        return (mol_settings(mol), np.asarray(self.B).tolist(),
+                np.asarray(self.origin).tolist(), self.auxbasis is None, pickle.dumps(aux))
+
+    def _check_operator(self):
+        if self.mol.omega != 0:
+            raise NotImplementedError("Range-separated Coulomb operator (mol.omega) with "
+                                      "London orbitals")
 
     def reset(self, mol=None):
         if mol is not None:
@@ -60,6 +76,7 @@ class LondonDF(lib.StreamObject):
         return self
 
     def build(self):
+        self._check_operator()
         t0 = (logger.process_clock(), logger.perf_counter())
         log = logger.new_logger(self)
         mol = self.mol
@@ -91,6 +108,7 @@ class LondonDF(lib.StreamObject):
         return self
 
     def get_naoaux(self):
+        self._check_operator()
         if self._cderi is None or self._built_for != self._settings():
             self.build()
         return self._cderi.shape[0]

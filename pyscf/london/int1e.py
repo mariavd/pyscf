@@ -20,10 +20,19 @@ from pyscf import gto
 from pyscf.gto.ft_ao import ft_aopair
 
 
+def real_vector(val, name):
+    """val as a new array of 3 real, finite numbers"""
+    val = np.array(val)
+    if val.shape != (3,):
+        raise ValueError("%s must be a vector with 3 components" % name)
+    if val.dtype.kind not in "iuf" or not np.isfinite(val).all():
+        raise ValueError("The components of %s must be real and finite" % name)
+    return val.astype(float)
+
+
 def atom_phases(mol, B, origin=(0, 0, 0)):
     """A_mu = 1/2 B x (R_mu - O) for each atom, shape (natm,3)"""
-    return .5 * np.cross(np.asarray(B, dtype=float),
-                         mol.atom_coords() - np.asarray(origin, dtype=float))
+    return .5 * np.cross(real_vector(B, "B"), mol.atom_coords() - real_vector(origin, "origin"))
 
 
 def _pair_ovlp(mol, phases):

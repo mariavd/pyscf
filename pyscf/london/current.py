@@ -17,6 +17,7 @@
 """Electron density and current density in a finite magnetic field"""
 
 import os
+import re
 import numpy as np
 from pyscf import lib
 from pyscf.london.dft import eval_ao
@@ -113,19 +114,35 @@ _TM_ORDER = {
 }
 
 
-def _read_spinor(filename):
-    vectors = []
+def _read_spinor(filename, nao):
+    """Numbers of the spinors in the file, and their coefficients (2*nao,n)"""
+    index, vectors = [], []
     with open(filename) as f:
         for line in f:
             if line[0] in "#$":
                 continue
             if "eigenvalue" in line:
+                m = re.match(r"\s*(\d+)\s+(\S+)\s+eigenvalue.*nsaos\s*=\s*(\d+)", line)
+                if m is None:
+                    raise ValueError("%s: cannot read the line %r" % (filename, line))
+                if int(m.group(3)) != nao * 2:
+                    raise ValueError("%s: nsaos = %s for 2 x %d basis functions"
+                                     % (filename, m.group(3), nao))
+                index.append((int(m.group(1)), m.group(2)))
                 vectors.append([])
                 continue
             line = line.rstrip()
             vectors[-1].extend(float(line[i:i+20].replace("D", "E"))
                                for i in range(0, len(line), 20))
-    return np.array(vectors).T
+    if not vectors:
+        raise ValueError("%s: no spinors" % filename)
+    if len(set(index)) != len(index):
+        raise ValueError("%s: a spinor appears twice" % filename)
+    for i, v in zip(index, vectors):
+        if len(v) != nao * 2 or not np.isfinite(v).all():
+            raise ValueError("%s: spinor %d has %d coefficients for %d basis functions, or some "
+                             "are not finite" % (filename, i[0], len(v), nao))
+    return index, np.array(vectors).T
 
 
 def read_turbomole(rundir, mol):
@@ -133,19 +150,21 @@ def read_turbomole(rundir, mol):
     $magnetic field), from the files spinor.r and spinor.i
 
     Turbomole places the gauge origin at (0,0,0). mol must have the atoms, the
-    orientation and the basis set of the Turbomole calculation.
+    orientation and the basis set of the Turbomole calculation. Both files must
+    contain the same spinors in the same order. The files do not tell which
+    spinors are occupied; see $spinor shells in the control file.
 
     Returns:
         mo_coeff (2*nao,nmo) as in london.GHF with origin=(0,0,0)
     """
     if mol.cart:
         raise ValueError("Turbomole uses spherical basis functions")
-    c = (_read_spinor(os.path.join(rundir, "spinor.r")) -
-         1j * _read_spinor(os.path.join(rundir, "spinor.i")))
     nao = mol.nao
-    if c.shape[0] != nao * 2:
-        raise ValueError("%d coefficients per spinor for %d basis functions"
-                         % (c.shape[0], nao))
+    ir, cr = _read_spinor(os.path.join(rundir, "spinor.r"), nao)
+    ii, ci = _read_spinor(os.path.join(rundir, "spinor.i"), nao)
+    if ir != ii:
+        raise ValueError("spinor.r and spinor.i contain different spinors")
+    c = cr - 1j * ci
     index, sign = [], []
     for ib in range(mol.nbas):
         l = mol.bas_angular(ib)
