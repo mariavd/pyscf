@@ -15,7 +15,7 @@
 
 import unittest
 import numpy as np
-from pyscf import gto, scf, df
+from pyscf import gto, scf, df, london
 from pyscf.london import df as ldf
 
 B = np.array([0.03, -0.05, 0.1])
@@ -78,6 +78,55 @@ class KnownValues(unittest.TestCase):
             for t in (0, n):
                 vk0 = mydf.get_jk(dm2[s:s+n, t:t+n])[1]
                 self.assertLess(abs(vk[s:s+n, t:t+n] - vk0).max(), 1e-9)
+
+    def test_metric_routes(self):
+        a = ldf.LondonDF(mol, B, auxbasis="def2-universal-jkfit")
+        self.assertEqual(a.metric_decomposition, "eig")
+        vj0, vk0 = a.get_jk(dm)
+        n = a._cderi.shape[0]
+        a.metric_decomposition = "cholesky"    # evaluates the integrals again
+        vj, vk = a.get_jk(dm)
+        self.assertEqual(a._cderi.shape[0], a.auxmol.nao)
+        self.assertLess(abs(vj - vj0).max(), 1e-7)
+        self.assertLess(abs(vk - vk0).max(), 1e-7)
+        a.metric_decomposition = "eig"
+        a.linear_dep_threshold = 1e-2
+        a.get_jk(dm)
+        self.assertLess(a._cderi.shape[0], n)
+        a.metric_decomposition = "svd"
+        self.assertRaises(ValueError, a.get_jk, dm)
+
+    def test_redundant_auxiliary_basis(self):
+        # The metric of this auxiliary basis is singular to machine precision:
+        # whether its Cholesky decomposition succeeds changes along the path.
+        # The energy must not depend on that.
+        def et(l, a, b):
+            n = int(np.ceil(np.log(b / a) / np.log(1.312))) + 1
+            return [[l, [a * 1.312**i, 1.]] for i in range(n)]
+        aux = {"H": et(0, .1, 60) + et(1, .15, 20) + et(2, .2, 10)}
+        dm0 = None
+        e = []
+        for x in np.arange(-4, 5) * .005:
+            h2 = gto.M(atom=[["H", (.95 + x, 0, 0)], ["H", (-.95, 0, 0)]], unit="B",
+                       basis="6-31g", spin=2, verbose=0)
+            mf = london.UHF(h2, (0, 0, 1.))
+            mf.with_df = ldf.LondonDF(h2, (0, 0, 1.), auxbasis=aux)
+            mf.conv_tol = 1e-13
+            mf.conv_tol_grad = 1e-7
+            mf.kernel(dm0)
+            dm0 = mf.make_rdm1()
+            e.append(mf.e_tot)
+            naux = mf.with_df._cderi.shape[0]
+        # a smooth curve has a fourth difference of 5e-10 here
+        self.assertLess(abs(np.diff(e, 4)).max(), 3e-9)
+        self.assertLess(naux, mf.with_df.auxmol.nao)
+
+        # an exactly redundant basis is an error with Cholesky, not a change of route
+        twice = {"H": aux["H"] + aux["H"]}
+        a = ldf.LondonDF(h2, (0, 0, 1.), auxbasis=twice)
+        a.metric_decomposition = "cholesky"
+        self.assertRaises(RuntimeError, a.build)
+
 
 
 if __name__ == "__main__":

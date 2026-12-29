@@ -103,6 +103,18 @@ class KnownValues(unittest.TestCase):
         self.assertRaises(TypeError, hessian.gradient, scf.RHF(mol).run())
         self.assertRaises(RuntimeError, hessian.gradient, london.RHF(mol, (0, 0, .1)))
 
+    def test_fitting_route(self):
+        # every displaced geometry must use the route and the threshold of mf
+        for route, thr in (("eig", 1e-9), ("cholesky", 1e-10)):
+            h2 = gto.M(atom="H 0 0 0; H 0 0 1.4", unit="B", basis="6-31g", verbose=0)
+            mf = london.RHF(h2, (0, .1, 0))
+            mf.with_df.metric_decomposition = route
+            mf.with_df.linear_dep_threshold = thr
+            mf.run()
+            m = hessian._displaced(mf, h2.atom_coords() + [[0, 0, .01], [0, 0, 0]])[0]
+            self.assertEqual(m.with_df.metric_decomposition, route)
+            self.assertEqual(m.with_df.linear_dep_threshold, thr)
+
 
 if __name__ == "__main__":
     print("Full Tests for the Hessian in a magnetic field")

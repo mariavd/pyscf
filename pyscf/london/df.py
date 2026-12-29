@@ -18,9 +18,8 @@
 import pickle
 import numpy as np
 import scipy.linalg
-from pyscf import gto, lib
+from pyscf import __config__, gto, lib
 from pyscf.df import addons
-from pyscf.df.incore import _eig_decompose, LINEAR_DEP_THR
 from pyscf.lib import logger
 from pyscf.london import int1e, int3c
 
@@ -39,8 +38,21 @@ class LondonDF(lib.StreamObject):
     The integrals are always kept in memory, also if they need more than
     max_memory. They are evaluated again when the molecule, the field, the
     gauge origin or the auxiliary basis has changed.
+
+    Attributes:
+        metric_decomposition : how the metric (P|Q) of the auxiliary basis is
+            inverted. "eig" (default): eigenvalues below linear_dep_threshold
+            are left out. "cholesky": Cholesky factor, an error if the metric
+            is not numerically positive definite. The route never depends on
+            whether the other one fails: that would change from geometry to
+            geometry for a nearly redundant auxiliary basis, and the energy
+            would jump.
+        linear_dep_threshold : smallest eigenvalue that is kept by "eig"
     """
-    _keys = {"mol", "B", "origin", "auxbasis", "auxmol", "blockdim"}
+    _keys = {"mol", "B", "origin", "auxbasis", "auxmol", "blockdim",
+             "metric_decomposition", "linear_dep_threshold"}
+    metric_decomposition = getattr(__config__, "london_df_metric_decomposition", "eig")
+    linear_dep_threshold = getattr(__config__, "london_df_linear_dep_threshold", 1e-10)
 
     def __init__(self, mol, B, origin=(0, 0, 0), auxbasis=None):
         self.mol = mol
@@ -61,7 +73,8 @@ class LondonDF(lib.StreamObject):
         # without auxbasis the name of the orbital basis selects the auxiliary basis
         aux = mol.basis if self.auxbasis is None else self.auxbasis
         return (mol_settings(mol), np.asarray(self.B).tolist(),
-                np.asarray(self.origin).tolist(), self.auxbasis is None, pickle.dumps(aux))
+                np.asarray(self.origin).tolist(), self.auxbasis is None, pickle.dumps(aux),
+                self.metric_decomposition, self.linear_dep_threshold)
 
     def _check_operator(self):
         if self.mol.omega != 0:
@@ -77,6 +90,9 @@ class LondonDF(lib.StreamObject):
 
     def build(self):
         self._check_operator()
+        if self.metric_decomposition not in ("eig", "cholesky"):
+            raise ValueError("metric_decomposition must be 'eig' or 'cholesky', not %r"
+                             % (self.metric_decomposition,))
         t0 = (logger.process_clock(), logger.perf_counter())
         log = logger.new_logger(self)
         mol = self.mol
@@ -96,12 +112,20 @@ class LondonDF(lib.StreamObject):
         # real operations act on the real and imaginary parts independently
         buf = ints.view(np.float64)
         j2c = auxmol.intor("int2c2e", hermi=1)
-        try:
-            low = scipy.linalg.cholesky(j2c, lower=True)
+        if self.metric_decomposition == "eig":
+            w, v = scipy.linalg.eigh(j2c)
+            keep = w > self.linear_dep_threshold
+            log.debug("London DF: metric eigenvalues %.3g to %.3g, %d of %d left out",
+                      w[0], w[-1], w.size - np.count_nonzero(keep), w.size)
+            buf = (v[:, keep] / np.sqrt(w[keep])).T.dot(buf)
+        else:
+            try:
+                low = scipy.linalg.cholesky(j2c, lower=True)
+            except scipy.linalg.LinAlgError as err:
+                raise RuntimeError("The auxiliary basis is numerically redundant, use "
+                                   "metric_decomposition = 'eig'") from err
             buf = scipy.linalg.solve_triangular(low, buf, lower=True,
                                                 overwrite_b=True, check_finite=False)
-        except scipy.linalg.LinAlgError:
-            buf = _eig_decompose(mol, j2c, LINEAR_DEP_THR).dot(buf)
         self._cderi = np.asarray(buf, order="C").view(np.complex128)
         self._built_for = self._settings()
         log.timer("London cderi", *t1)

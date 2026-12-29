@@ -97,7 +97,7 @@ class _LondonSCF:
         return {"molecule": (mol_settings(self.mol), self.mol.nelectron),
                 "field": self.B.tolist(),
                 "gauge origin": self.origin.tolist(),
-                "auxiliary basis": self._sync_df()._settings()[-2:],
+                "density fitting": self._sync_df()._settings()[3:],
                 "number of electrons": self._nocc(),
                 "Coulomb operator": self.mol.omega}
 

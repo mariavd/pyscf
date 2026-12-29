@@ -131,6 +131,7 @@ class KnownValues(unittest.TestCase):
                        lambda f: setattr(f, "mo_occ", f.mo_occ[::-1]),
                        lambda f: setattr(f, "converged", False),
                        lambda f: f.density_fit(auxbasis="weigend"),
+                       lambda f: setattr(f.with_df, "linear_dep_threshold", 1e-5),
                        lambda f: f.mol.set_geom_(f.mol.atom_coords() * 1.1, unit="B"),
                        lambda f: f.mol.build(basis="sto-3g")):
             mf = solve(new())
