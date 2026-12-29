@@ -25,6 +25,7 @@ LDA, GGA, meta-GGA (with tau - |j_p|^2/(2 rho), as in cTPSS) and global hybrid
 functionals. RHF and RKS have closed shells, UHF and UKS a fixed number of alpha electrons
 (spin against the field) and beta electrons, GHF and GKS a free spin direction.
 follow_orbitals and occupy_blocks select a state other than the lowest one.
+The module hessian has numerical forces and Hessians, to tell minima from saddle points.
 """
 
 from pyscf.london.scf import RHF, UHF, GHF
