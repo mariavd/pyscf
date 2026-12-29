@@ -24,6 +24,10 @@ For every SCF class of pyscf.london::
     res = hessian.analyse(mol, h, mf.B, g)
     print(res["negative"], res["curvature"])
 
+The displaced geometries use the settings of mf, also those of the density
+fitting. Keep mf.with_df.metric_decomposition = "eig" for an auxiliary basis
+that is nearly redundant.
+
 The SCF energy is stationary with respect to the orbitals. The forces
 therefore need no SCF calculation at the displaced geometries, only the energy
 of the occupied orbitals after a new orthonormalisation there. The Hessian is
