@@ -308,15 +308,6 @@ class EOMEE(lib.StreamObject):
         r2[doubles] = x[singles.size:]
         return r1.reshape(o, v), _perm_ij(_perm_ab(r2.reshape(o, o, v, v)))
 
-    def _check(self):
-        """The amplitudes are converged and belong to the SCF calculation"""
-        mycc = self._cc
-        if not mycc.converged:
-            raise RuntimeError("The CCSD calculation has not converged")
-        mycc._scf.check_solution()
-        if mycc._scf._solution() != mycc._solved:
-            raise RuntimeError("The SCF calculation is not that of the amplitudes. Run CCSD again.")
-
     def _hbar(self):
         mycc = self._cc
         if self._h is None or self._h.t2 is not mycc.t2:
@@ -380,7 +371,7 @@ class EOMEE(lib.StreamObject):
         log = logger.new_logger(self)
         t0 = (logger.process_clock(), logger.perf_counter())
         self._clear()
-        self._check()
+        self._cc._check()
         if self.nroots < 1:
             raise ValueError("nroots = %s" % self.nroots)
         size, ns = self.vector_size(), self._index()[0].size

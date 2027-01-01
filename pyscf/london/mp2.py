@@ -14,7 +14,7 @@
 # limitations under the License.
 
 """
-Density-fitted MP2 with London orbitals, energies only
+Density-fitted MP2 with London orbitals: energies and one-particle density matrices
 
 The references are london.RHF, UHF and GHF. Their orbitals are split into
 spaces that the Coulomb operator does not mix: alpha and beta spin for RHF and
@@ -48,19 +48,24 @@ class Space:
         mo_coeff : (nao,nmo), or (2*nao,nmo) for two-component orbitals
         mo_energy : diagonal of the Fock matrix
         nocc : number of correlated occupied orbitals
+        frozen_coeff, frozen_energy : occupied orbitals that are not correlated
     """
-    def __init__(self, mo_coeff, mo_energy, nocc):
+    def __init__(self, mo_coeff, mo_energy, nocc, frozen_coeff, frozen_energy):
         self.mo_coeff = mo_coeff
         self.mo_energy = mo_energy
         self.nocc = nocc
+        self.frozen_coeff = frozen_coeff
+        self.frozen_energy = frozen_energy
 
-    def transform(self, eri, bra, ket):
-        """(P|ij) of the atomic orbitals to B[P,bra,ket]"""
+    def transform(self, eri, bra, ket, bra_coeff=None):
+        """(P|ij) of the atomic orbitals to B[P,bra,ket]; bra_coeff replaces mo_coeff
+        for the bra"""
         nao = eri.shape[1]
+        left = self.mo_coeff if bra_coeff is None else bra_coeff
         out = 0
         for s in range(0, self.mo_coeff.shape[0], nao):
-            c = self.mo_coeff[s:s+nao]
-            out = out + lib.einsum("ip,Pij,jq->Ppq", c[:, bra].conj(), eri, c[:, ket])
+            out = out + lib.einsum("ip,Pij,jq->Ppq", left[s:s+nao, bra].conj(), eri,
+                                   self.mo_coeff[s:s+nao, ket])
         return out
 
 
@@ -101,9 +106,9 @@ def reference_spaces(mf, frozen=None, tol=1e-4):
                                "of the Fock matrix is %.1e. Converge the SCF calculation more "
                                "tightly." % off)
         i, a = np.where(ni > 0)[0], np.where(ni == 0)[0]
-        i, a = i[np.argsort(e[i], kind="stable")][nf:], a[np.argsort(e[a], kind="stable")]
-        idx = np.append(i, a)
-        spaces.append(Space(ci[:, idx], e[idx], len(i)))
+        i, a = i[np.argsort(e[i], kind="stable")], a[np.argsort(e[a], kind="stable")]
+        idx = np.append(i[nf:], a)
+        spaces.append(Space(ci[:, idx], e[idx], len(i) - nf, ci[:, i[:nf]], e[i[:nf]]))
     occupied = np.hstack([s.mo_energy[:s.nocc] for s in spaces])
     virtual = np.hstack([s.mo_energy[s.nocc:] for s in spaces])
     if occupied.size and virtual.size:
@@ -203,3 +208,16 @@ class MP2(lib.StreamObject):
         logger.timer(self, "London MP2", *t0)
         logger.note(self, "E(MP2) = %.15g  E_corr = %.15g", self.e_tot, self.e_corr)
         return self.e_corr
+    def make_rdm1(self, relaxed=True):
+        """One-particle density matrix of the atomic orbitals, Hartree-Fock included,
+        with the shape and the conventions of mf.make_rdm1()
+
+        relaxed=True: with the response of the orbitals. Tr(h dm) is then the
+        derivative of e_tot for any one-electron perturbation h in this basis.
+        relaxed=False: from the first-order wave function alone.
+        """
+        from pyscf.london import density
+        if self.e_corr is None:
+            self.kernel()
+        return density.mp2_rdm1(self, relaxed)
+

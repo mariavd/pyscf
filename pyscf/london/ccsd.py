@@ -201,6 +201,7 @@ class CCSD(lib.StreamObject):
         emp2 : correlation energy of MP2, from the starting amplitudes
         t1, t2 : spin-orbital amplitudes [i,a] and [i,j,a,b]; for RHF and UHF
             alpha orbitals come before beta orbitals
+        l1, l2 : lambda amplitudes, available after make_rdm1()
         converged : the energy and the amplitudes have converged
 
     Coupled cluster is not variational and its energy is complex in a field if the
@@ -208,15 +209,14 @@ class CCSD(lib.StreamObject):
     the truncated method. For atoms and linear molecules it vanishes.
 
     The state is that of the SCF calculation: near a crossing of states both of
-    them need a calculation. There are no densities or forces. EOMEE() gives
-    excited states.
+    them need a calculation. There are no forces. EOMEE() gives excited states.
     """
     conv_tol = 1e-8
     conv_tol_normt = 1e-6
     max_cycle = 80
     diis_space = 7
     _keys = {"mol", "frozen", "auxbasis", "conv_tol", "conv_tol_normt", "max_cycle", "diis_space",
-             "converged", "cycles", "emp2", "e_corr", "e_corr_imag", "e_t_imag", "t1", "t2"}
+             "converged", "cycles", "emp2", "e_corr", "e_corr_imag", "e_t_imag", "t1", "t2", "l1", "l2"}
 
     def __init__(self, mf, frozen=None, auxbasis=None):
         check_method(mf)
@@ -233,7 +233,7 @@ class CCSD(lib.StreamObject):
         self.converged = False
         self.cycles = 0
         self.e_corr_imag = self.e_t_imag = None
-        self.emp2 = self.e_corr = self.t1 = self.t2 = self._eris = self._solved = None
+        self.emp2 = self.e_corr = self.t1 = self.t2 = self.l1 = self.l2 = self._eris = self._solved = None
 
     @property
     def e_tot(self):
@@ -286,13 +286,24 @@ class CCSD(lib.StreamObject):
         closed shell this is the value of Lee and Taylor."""
         return float(np.linalg.norm(self.t1) / max(2 * self.t1.shape[0], 1)**.5)
 
-    def ccsd_t(self):
-        """The energy correction (T), to be added to e_tot"""
+    def _check(self):
         if not self.converged:
             raise RuntimeError("The CCSD calculation has not converged")
         self._scf.check_solution()
         if self._scf._solution() != self._solved:
             raise RuntimeError("The SCF calculation is not that of the amplitudes. Run kernel() again.")
+
+    def make_rdm1(self, relaxed=True):
+        """One-particle density matrix of CCSD in the atomic orbitals, Hartree-Fock
+        included, with the shape and the conventions of mf.make_rdm1(). See
+        MP2.make_rdm1 for relaxed. (T) is not included."""
+        from pyscf.london import ccsd_density
+        self._check()
+        return ccsd_density.make_rdm1(self, relaxed)
+
+    def ccsd_t(self):
+        """The energy correction (T), to be added to e_tot"""
+        self._check()
         t0 = (logger.process_clock(), logger.perf_counter())
         et = complex(triples_energy(self._eris, self.t1, self.t2))
         self.e_t_imag = et.imag
