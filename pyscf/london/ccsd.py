@@ -26,12 +26,18 @@ All two-electron integrals are made of the density-fitting factors B[P,p,q] of
 mp2.py. Those with up to three virtual orbitals are kept in memory. The ladder
 term with <ab||ef> is evaluated from the factors, for one pair of electrons at a
 time. Index letters: i,j,m,n occupied, a,b,e,f virtual.
+
+For RHF and UHF references the class CCSD uses the same equations for separate
+spins, uccsd.py. The functions of this module are for GHF, for the density matrices
+and for tests.
 """
 
 import itertools
 import numpy as np
 from pyscf import lib
 from pyscf.lib import logger
+from pyscf.scf import ghf
+from pyscf.london import uccsd
 from pyscf.london.mp2 import check_method, fitting, reference_spaces, mo_factors
 
 einsum = lib.einsum
@@ -89,6 +95,11 @@ class _ERIs:
         self.ovvv = ovvv - ovvv.transpose(0, 1, 3, 2)
         ovoo = coulomb(boo, bvo).transpose(0, 2, 1, 3)
         self.ovoo = ovoo - ovoo.transpose(0, 1, 3, 2)
+
+    @classmethod
+    def from_blocks(cls, ueris):
+        """The same object from uccsd._UERIs"""
+        return ueris.spin_orbital(cls.__new__(cls))
 
     def ladder(self, tau, maxsize=2**22):
         """1/2 sum_ef <ab||ef> tau_ij^ef = sum_ef <ab|ef> tau_ij^ef"""
@@ -183,6 +194,26 @@ def triples_energy(eris, t1, t2):
     return et / 6
 
 
+class _SpinOrbitals:
+    """The functions of uccsd.py that kernel() needs, for spin orbitals"""
+    energy = staticmethod(energy)
+    update_amps = staticmethod(update_amps)
+
+    @staticmethod
+    def initial_amps(eris):
+        t1 = np.zeros((eris.nocc, eris.nvir), dtype=np.complex128)
+        d1 = eris.eocc[:, None] - eris.evir
+        return t1, eris.oovv.conj() / (d1[:, None, :, None] + d1[:, None])
+
+    @staticmethod
+    def pack(t1, t2):
+        return np.append(t1.ravel(), t2.ravel())
+
+    @staticmethod
+    def unpack(vector, o, v):
+        return vector[:o*v].reshape(o, v), vector[o*v:].reshape(o, o, v, v)
+
+
 class CCSD(lib.StreamObject):
     """Coupled cluster with single and double excitations; ccsd_t() adds the
     perturbative triples
@@ -200,7 +231,8 @@ class CCSD(lib.StreamObject):
         e_corr_imag, e_t_imag : imaginary parts of the CCSD energy and of (T)
         emp2 : correlation energy of MP2, from the starting amplitudes
         t1, t2 : spin-orbital amplitudes [i,a] and [i,j,a,b]; for RHF and UHF
-            alpha orbitals come before beta orbitals
+            alpha orbitals come before beta orbitals, and the arrays are made
+            on first access from those of spin_blocks()
         l1, l2 : lambda amplitudes, available after make_rdm1()
         converged : the energy and the amplitudes have converged
 
@@ -216,7 +248,7 @@ class CCSD(lib.StreamObject):
     max_cycle = 80
     diis_space = 7
     _keys = {"mol", "frozen", "auxbasis", "conv_tol", "conv_tol_normt", "max_cycle", "diis_space",
-             "converged", "cycles", "emp2", "e_corr", "e_corr_imag", "e_t_imag", "t1", "t2", "l1", "l2"}
+             "converged", "cycles", "emp2", "e_corr", "e_corr_imag", "e_t_imag", "l1", "l2"}
 
     def __init__(self, mf, frozen=None, auxbasis=None):
         check_method(mf)
@@ -233,7 +265,47 @@ class CCSD(lib.StreamObject):
         self.converged = False
         self.cycles = 0
         self.e_corr_imag = self.e_t_imag = None
-        self.emp2 = self.e_corr = self.t1 = self.t2 = self.l1 = self.l2 = self._eris = self._solved = None
+        self.emp2 = self.e_corr = self.l1 = self.l2 = self._solved = None
+        # spin-orbital arrays and spin blocks; what is missing is made on demand
+        self._full = self._blocks = self._full_eris = self._ueris = None
+
+    def _amplitudes(self):
+        if self._full is None and self._blocks is not None:
+            self._full = uccsd.to_spin_orbital(*self._blocks)
+        return self._full or (None, None)
+
+    def _set_amplitudes(self, t1, t2):
+        self._full, self._blocks = (t1, t2), None
+
+    @property
+    def t1(self):
+        return self._amplitudes()[0]
+
+    @t1.setter
+    def t1(self, t1):
+        self._set_amplitudes(t1, self.t2)
+
+    @property
+    def t2(self):
+        return self._amplitudes()[1]
+
+    @t2.setter
+    def t2(self, t2):
+        self._set_amplitudes(self.t1, t2)
+
+    @property
+    def _eris(self):
+        if self._full_eris is None and self._ueris is not None:
+            self._full_eris = _ERIs.from_blocks(self._ueris)
+        return self._full_eris
+
+    def spin_blocks(self):
+        """(t1a, t1b), (t2aa, t2ab, t2bb): amplitudes of an RHF or UHF reference"""
+        if self._ueris is None:
+            raise RuntimeError("No amplitudes in spin blocks: run kernel() for an RHF or UHF reference")
+        if self._blocks is None:
+            self._blocks = uccsd.to_spin_blocks(*self._full, self._ueris.nocc, self._ueris.nvir)
+        return self._blocks
 
     @property
     def e_tot(self):
@@ -248,23 +320,26 @@ class CCSD(lib.StreamObject):
         log = logger.new_logger(self)
         t0 = (logger.process_clock(), logger.perf_counter())
         self._clear()
-        eris = _ERIs(self._scf, self.frozen, self.auxbasis, log)
-        t1 = np.zeros((eris.nocc, eris.nvir), dtype=np.complex128)
-        d1 = eris.eocc[:, None] - eris.evir
-        t2 = eris.oovv.conj() / (d1[:, None, :, None] + d1[:, None])
-        e = energy(eris, t1, t2)
+        if isinstance(self._scf, ghf.GHF):
+            code = _SpinOrbitals
+            eris = self._full_eris = _ERIs(self._scf, self.frozen, self.auxbasis, log)
+        else:
+            code = uccsd
+            eris = self._ueris = uccsd._UERIs(self._scf, self.frozen, self.auxbasis, log)
+        t1, t2 = code.initial_amps(eris)
+        amp = code.pack(t1, t2)
+        e = code.energy(eris, t1, t2)
         self.emp2 = self._real(e, "MP2")
         log.info("E_corr(MP2) = %.15g", self.emp2)
         log.timer("London CCSD integrals", *t0)
         adiis = lib.diis.DIIS(self)
         adiis.space = self.diis_space
         for self.cycles in range(1, self.max_cycle + 1):
-            new1, new2 = update_amps(eris, t1, t2)
-            norm = np.sqrt(np.linalg.norm(new1 - t1)**2 + np.linalg.norm(new2 - t2)**2)
-            if new2.size:
-                amp = adiis.update(np.append(new1.ravel(), new2.ravel()))
-                t1, t2 = amp[:t1.size].reshape(t1.shape), amp[t1.size:].reshape(t2.shape)
-            last, e = e, energy(eris, t1, t2)
+            new = code.pack(*code.update_amps(eris, t1, t2))
+            norm = np.linalg.norm(new - amp)
+            amp = adiis.update(new) if new.size else new
+            t1, t2 = code.unpack(amp, eris.nocc, eris.nvir)
+            last, e = e, code.energy(eris, t1, t2)
             log.info("cycle = %d  E_corr(CCSD) = %.15g  dE = %.3g  norm(d t1,t2) = %.3g",
                      self.cycles, e.real, (e - last).real, norm)
             if abs(e - last) < self.conv_tol and norm < self.conv_tol_normt:
@@ -272,7 +347,10 @@ class CCSD(lib.StreamObject):
                 break
         self.e_corr = self._real(e, "CCSD")
         self.e_corr_imag = float(e.imag)
-        self.t1, self.t2, self._eris = t1, t2, eris
+        if code is uccsd:
+            self._blocks = t1, t2
+        else:
+            self._full = t1, t2
         self._solved = self._scf._solution()
         log.timer("London CCSD", *t0)
         if not self.converged:
@@ -284,7 +362,8 @@ class CCSD(lib.StreamObject):
     def t1_diagnostic(self):
         """|t1| / sqrt(2 N) with spin-orbital amplitudes of N electrons. For a
         closed shell this is the value of Lee and Taylor."""
-        return float(np.linalg.norm(self.t1) / max(2 * self.t1.shape[0], 1)**.5)
+        t1 = self.spin_blocks()[0] if self._full is None else (self.t1,)
+        return float(sum(np.linalg.norm(x)**2 for x in t1)**.5 / max(2 * sum(len(x) for x in t1), 1)**.5)
 
     def _check(self):
         if not self.converged:
@@ -305,7 +384,8 @@ class CCSD(lib.StreamObject):
         """The energy correction (T), to be added to e_tot"""
         self._check()
         t0 = (logger.process_clock(), logger.perf_counter())
-        et = complex(triples_energy(self._eris, self.t1, self.t2))
+        et = complex(triples_energy(self._eris, self.t1, self.t2) if self._ueris is None else
+                     uccsd.triples_energy(self._ueris, *self.spin_blocks()))
         self.e_t_imag = et.imag
         et = self._real(et, "(T)")
         logger.timer(self, "London CCSD(T)", *t0)
