@@ -184,6 +184,10 @@ def analyse(mol, hess, B, grad=None, threshold=1e-4):
             change the energy; its deviation from zero shows the numerical error
         max_gradient : largest component of grad, None without grad
 
+    Ghost atoms without basis functions, such as the points of a NICS calculation,
+    are left out: their displacements in modes are zero. Ghost atoms with basis
+    functions are refused.
+
     The curvatures decide whether a structure is a minimum, provided that the
     forces vanish. The wavenumbers contain only this energy surface: the
     Lorentz force on the nuclei and its screening by the electrons (Berry
@@ -191,12 +195,22 @@ def analyse(mol, hess, B, grad=None, threshold=1e-4):
     vibrational frequencies.
     """
     B = np.asarray(B, dtype=float)
-    n = mol.natm
-    x = mol.atom_coords()
-    mass = np.array([elements.COMMON_ISOTOPE_MASSES[z] for z in
-                     [elements.charge(mol.atom_symbol(i)) for i in range(n)]])
+    charge = np.array([elements.charge(mol.atom_symbol(i)) for i in range(mol.natm)])
+    # ghost atoms have no mass. Without basis functions (points for NICS) the energy
+    # does not depend on them and they are left out; with basis functions it does,
+    # and it is not defined how they should move with the nuclei.
+    real = np.where(charge > 0)[0]
+    if any(mol.atom_nshells(i) for i in np.where(charge == 0)[0]):
+        raise ValueError("Ghost atoms with basis functions have no mass: no normal modes. For a "
+                         "counterpoise-corrected Hessian use pyscf.london.counterpoise; "
+                         "otherwise remove the ghost atoms.")
+    if len(real) == 0:
+        raise ValueError("The molecule has no atoms with a nucleus")
+    n = len(real)
+    x = mol.atom_coords()[real]
+    mass = np.array([elements.COMMON_ISOTOPE_MASSES[z] for z in charge[real]])
     root = np.repeat(mass, 3)**.5
-    f = np.asarray(hess).transpose(0, 2, 1, 3).reshape(3*n, 3*n)
+    f = np.asarray(hess)[np.ix_(real, real)].transpose(0, 2, 1, 3).reshape(3*n, 3*n)
     y = x - mass.dot(x) / mass.sum()
     rot = np.array([np.cross(e, y).ravel() for e in np.eye(3)])
 
@@ -229,8 +243,10 @@ def analyse(mol, hess, B, grad=None, threshold=1e-4):
     modes /= np.linalg.norm(modes, axis=1)[:, None]
     curv = np.einsum("ij,jk,ik->i", modes, f, modes)
     au2cm = nist.HARTREE2WAVENUMBER / np.sqrt(nist.ATOMIC_MASS / nist.E_MASS)
+    displacements = np.zeros((len(modes), mol.natm, 3))
+    displacements[:, real] = modes.reshape(-1, n, 3)
     return {"curvature": curv, "negative": int((curv < -threshold).sum()),
-            "modes": modes.reshape(-1, n, 3),
+            "modes": displacements,
             "turning": np.linalg.norm(t.T.dot(u), axis=0)**2,
             "wavenumber": np.sign(w) * abs(w)**.5 * au2cm, "zero_rotation": float(zero),
             "max_gradient": None if grad is None else float(abs(np.asarray(grad)).max())}
