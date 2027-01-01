@@ -350,6 +350,18 @@ class _LondonSCF:
         """Canonical angular momentum (r - center) x p, shape (3,nao,nao)"""
         return int1e.get_angmom(self.mol, self.B, self.origin, center)
 
+    def MP2(self, frozen=None, auxbasis=None):
+        """Density-fitted MP2, see pyscf.london.mp2"""
+        from pyscf.london import mp2
+        return mp2.MP2(self, frozen, auxbasis)
+
+    DFMP2 = MP2
+
+    def CCSD(self, frozen=None, auxbasis=None):
+        """CCSD and CCSD(T), see pyscf.london.ccsd"""
+        from pyscf.london import ccsd
+        return ccsd.CCSD(self, frozen, auxbasis)
+
     def _not_available(self, *args, **kwargs):
         raise NotImplementedError("Not available with London orbitals")
 
@@ -365,7 +377,7 @@ class _LondonSCF:
     NMR = NSR = SSC = HFC = EFG = ESR = GTensor = ZFS = _not_available
     Magnetizability = Polarizability = RotationalGTensor = _not_available
     PCM = COSMO = ddCOSMO = DDCOSMO = ddPCM = DDPCM = SMD = QMMM = _not_available
-    Hessian = MP2 = DFMP2 = CISD = CCSD = CASCI = CASSCF = _not_available
+    Hessian = CISD = CASCI = CASSCF = _not_available
 
 
 class RHF(_LondonSCF, hf.RHF):
