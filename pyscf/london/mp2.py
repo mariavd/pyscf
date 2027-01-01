@@ -26,11 +26,12 @@ The auxiliary functions are real, therefore B[P,q,p] = B[P,p,q]^* and there is
 no complex conjugation in (pq|rs). The Zeeman energy is contained in the
 orbital energies of UHF and GHF.
 
-The auxiliary basis of the correlation energy is large_auxbasis(mol), a larger one than
-that of the SCF calculation. With the keyword auxbasis
+The auxiliary basis of the correlation energy is large_auxbasis(mol), which is also the
+default of the SCF calculation. The same integrals are then used for both. With the
+keyword auxbasis
 
-    auxbasis="scf"     the auxiliary basis and integrals of the SCF calculation: faster
-                       and with less memory
+    auxbasis="scf"     the auxiliary basis and integrals of the SCF calculation, whatever
+                       they are
     auxbasis=...       any other auxiliary basis, a name or a dictionary
 
 Largest errors of the MP2 and CCSD correlation energies of two states of the carbon
@@ -38,21 +39,22 @@ atom at 0.3 au, all electrons correlated, in millihartree, in uncontracted
 aug-cc-pVTZ without and with additional d and g functions:
 
                                   aug-cc-pVTZ     with d and g
-    "scf", default of the SCF     0.00   0.08     0.54   0.37
+    "small"                       0.00   0.08     0.54   0.37
     "aug-cc-pv5z-ri"              0.11   0.05     0.11   0.05
     large_auxbasis(mol)           0.00   0.00     0.00   0.00
 
-The default of the SCF calculation stops at too low angular momenta, for every ratio
-of the exponents. Sets for valence correlation such as "aug-cc-pv5z-ri" have no tight
-functions for the 1s electrons, which costs millihartrees in core-valence basis sets.
-They are good for a frozen core. Energy differences are less sensitive.
+The small set stops at too low angular momenta, for every ratio of the exponents. Sets
+for valence correlation such as "aug-cc-pv5z-ri" have no tight functions for the 1s
+electrons, which costs millihartrees in core-valence basis sets. They are good for a
+frozen core. Energy differences are less sensitive.
 
 The orbital energies are those of the SCF calculation. With two different auxiliary
 bases the excitation energies of EOM-CCSD have errors of up to 0.1 millihartree, and
-relations between states, such as the Zeeman splitting, hold only approximately. Use the
-large set in the SCF calculation as well for consistent results:
+relations between states, such as the Zeeman splitting, hold only approximately. For
+consistent results with the small set ask for it in both steps:
 
-    mf = london.UHF(mol, B).density_fit(large_auxbasis(mol))
+    mf = london.UHF(mol, B).density_fit("small").run()
+    mf.CCSD(auxbasis="scf")
 """
 
 import numpy as np
@@ -61,7 +63,7 @@ from pyscf.lib import logger
 from pyscf.scf import hf, uhf, ghf
 from pyscf.dft import rks
 from pyscf.london import int1e
-from pyscf.london.df import LondonDF
+from pyscf.london.df import LondonDF, large_auxbasis, mol_settings
 
 
 class Space:
@@ -200,43 +202,17 @@ def reference_spaces(mf, frozen=None, tol=1e-4):
 
 
 def fitting(mf, auxbasis=None):
-    """Density fitting for the correlation energy. auxbasis: None for large_auxbasis(mol),
-    "scf" for that of the SCF calculation, or another auxiliary basis"""
+    """Density fitting for the correlation energy. auxbasis: None for the large auxiliary
+    basis, "scf" for that of the SCF calculation, or another one as in LondonDF. The
+    integrals of the SCF calculation are used again if the auxiliary functions are the same."""
+    mydf = mf._sync_df()
     if isinstance(auxbasis, str) and auxbasis.lower() == "scf":
-        return mf._sync_df()
-    if auxbasis is None:
-        auxbasis = large_auxbasis(mf.mol)
-    return LondonDF(mf.mol, mf.B, mf.origin, auxbasis)
-
-
-def large_auxbasis(mol, beta=1.8):
-    """Even-tempered auxiliary basis for correlation energies with all electrons
-
-    Args:
-        beta : ratio of successive exponents. A smaller value gives a larger set.
-
-    Returns:
-        basis functions for every kind of atom of mol, to be used as auxbasis. They hold
-        the products of all basis functions, up to the sum of the angular momenta.
-    """
-    out = {}
-    for i in range(mol.natm):
-        symbol = mol.atom_symbol(i)  # with the label, if there is one
-        if symbol in out:
-            continue
-        shells = {}  # angular momentum: smallest and largest exponent
-        for b in mol.atom_shell_ids(i):
-            e = np.append(mol.bas_exp(b), shells.get(mol.bas_angular(b), ()))
-            shells[mol.bas_angular(b)] = (e.min(), e.max())
-        out[symbol] = []
-        for l in range(2 * max(shells, default=-1) + 1):
-            pairs = [(a, b) for la, a in shells.items() for lb, b in shells.items()
-                     if abs(la - lb) <= l <= la + lb]
-            low = min(a[0] + b[0] for a, b in pairs)
-            high = max(2 * (a[1] * b[1])**.5 for a, b in pairs)
-            n = int(np.ceil(np.log(high / low) / np.log(beta))) + 1
-            out[symbol] += [[l, [low * beta**k, 1.]] for k in range(max(n, 1))]
-    return out
+        return mydf
+    new = LondonDF(mf.mol, mf.B, mf.origin, auxbasis)
+    if mol_settings(new.make_auxmol()) == mol_settings(mydf.make_auxmol()):
+        return mydf
+    new.max_memory = mf.max_memory
+    return new
 
 
 def mo_factors(with_df, spaces, bra, ket):

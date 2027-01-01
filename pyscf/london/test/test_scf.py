@@ -31,8 +31,12 @@ def benzene(shift=(0, 0, 0), rot=np.eye(3), **kwargs):
     return gto.M(atom=atoms, unit="B", **kwargs)
 
 
-def run(method, mol, B, tol=1e-10, **kwargs):
-    mf = method(mol, B, **kwargs)
+# the auxiliary basis of the calculations with Turbomole
+FIT = "def2-universal-jkfit"
+
+
+def run(method, mol, B, tol=1e-10, fit=None, **kwargs):
+    mf = method(mol, B, **kwargs).density_fit(fit)
     mf.conv_tol = tol
     mf.kernel()
     assert mf.converged
@@ -42,24 +46,24 @@ def run(method, mol, B, tol=1e-10, **kwargs):
 class KnownValues(unittest.TestCase):
     def test_zero_field(self):
         mol = benzene()
-        ref = scf.RHF(mol).density_fit(auxbasis="def2-universal-jkfit")
+        ref = scf.RHF(mol).density_fit(auxbasis=FIT)
         ref.conv_tol = 1e-10
         e0 = ref.kernel()
         # Turbomole 8.0.1, RI-J + RI-K
         self.assertAlmostEqual(e0, -230.53567850333, 7)
-        self.assertAlmostEqual(run(london.RHF, mol, [0, 0, 0]).e_tot, e0, 9)
-        self.assertAlmostEqual(run(london.GHF, mol, [0, 0, 0]).e_tot, e0, 9)
+        self.assertAlmostEqual(run(london.RHF, mol, [0, 0, 0], fit=FIT).e_tot, e0, 9)
+        self.assertAlmostEqual(run(london.GHF, mol, [0, 0, 0], fit=FIT).e_tot, e0, 9)
 
     def test_turbomole_bz(self):
         mol = benzene()
-        mf = run(london.RHF, mol, [0, 0, .01])
+        mf = run(london.RHF, mol, [0, 0, .01], fit=FIT)
         self.assertAlmostEqual(mf.e_tot, -230.53455595248, 7)
         lz = np.einsum("xij,ji->x", mf.angular_momentum_matrix(), mf.make_rdm1())
         self.assertLess(abs(lz - [0, 0, -1.69049747617]).max(), 2e-5)
-        self.assertAlmostEqual(run(london.GHF, mol, [0, 0, .01]).e_tot, mf.e_tot, 8)
+        self.assertAlmostEqual(run(london.GHF, mol, [0, 0, .01], fit=FIT).e_tot, mf.e_tot, 8)
 
     def test_turbomole_by(self):
-        mf = run(london.GHF, benzene(), [0, .01, 0])
+        mf = run(london.GHF, benzene(), [0, .01, 0], fit=FIT)
         self.assertAlmostEqual(mf.e_tot, -230.53527068435, 7)
         # spin-down spinors are lower in energy
         n = mf.mol.nao
@@ -105,7 +109,7 @@ class KnownValues(unittest.TestCase):
     def test_open_shell_ground_state(self):
         # The lower Zeeman level is found also in a weak field of any direction
         mol = gto.M(atom="H", spin=1, basis="def2-svp", verbose=0)
-        e0 = scf.UHF(mol).density_fit(auxbasis="def2-universal-jkfit").kernel()
+        e0 = scf.UHF(mol).density_fit(auxbasis=FIT).kernel()
         for axis in ((0, 0, 1), (0, 1, 0), (-1, 0, 0), (1, 1, 1), (1, 1, -1)):
             B = 1e-3 * np.array(axis) / np.linalg.norm(axis)
             self.assertAlmostEqual(run(london.GHF, mol, B).e_tot, e0 - 5e-4, 6)
@@ -163,7 +167,7 @@ class KnownValues(unittest.TestCase):
         ref = scf.RHF(mol).density_fit()
         ref.conv_tol = 1e-10
         ref.kernel()
-        self.assertAlmostEqual(run(london.RHF, mol, (0, 0, 0)).e_tot, ref.e_tot, 7)
+        self.assertAlmostEqual(run(london.RHF, mol, (0, 0, 0), fit="small").e_tot, ref.e_tot, 7)
 
     def test_open_shell_zero_field(self):
         mol = gto.M(atom="O 0 0 0; O 0 0 1.2", spin=2, basis="6-31g", verbose=0)
@@ -171,6 +175,7 @@ class KnownValues(unittest.TestCase):
             ref = (scf.UHF(mol) if xc is None else mol.UKS(xc=xc))
             ref = ref.density_fit().run(conv_tol=1e-10)
             mf = london.GHF(mol, (0, 0, 0)) if xc is None else london.GKS(mol, (0, 0, 0), xc)
+            mf.density_fit("small")
             mf.conv_tol = 1e-10
             self.assertAlmostEqual(mf.kernel(), ref.e_tot, 6)
 

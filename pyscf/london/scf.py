@@ -31,8 +31,7 @@ class _LondonSCF:
         B : magnetic field vector in atomic units (1 au = 235052 T)
         origin : gauge origin; energies do not depend on it
         with_df : density fitting object. J and K are always density fitted;
-            with_df.auxbasis selects the auxiliary basis.
-            mp2.large_auxbasis(mol) is recommended for binding energies.
+            with_df.auxbasis selects the auxiliary basis, see density_fit.
 
     Without further settings the orbitals of lowest energy are occupied in
     every iteration. In a strong field, where states cross, a particular state
@@ -163,10 +162,21 @@ class _LondonSCF:
         super().dump_flags(verbose)
         logger.info(self, "London orbitals, B = %s au, gauge origin = %s bohr",
                     self.B, self.origin)
-        logger.info(self, "auxiliary basis = %s", self.with_df.auxbasis)
+        logger.info(self, "auxiliary basis = %s", self.with_df._kind() or self.with_df.auxbasis)
         return self
 
     def density_fit(self, auxbasis=None, with_df=None, only_dfj=False):
+        """Choose the auxiliary basis. Integrals are fitted also without this method.
+
+        Args:
+            auxbasis : "large" (used if nothing is chosen): an even-tempered set made
+                for the orbital basis, pyscf.london.df.large_auxbasis(mol).
+                "small": the default of pyscf.df, for quick calculations. It takes
+                about half the time and memory.
+                Any other auxiliary basis is given by its name or a dictionary.
+                None: no change.
+            with_df : LondonDF object to be used instead
+        """
         if only_dfj:
             raise NotImplementedError("Exact exchange with London orbitals")
         if with_df is not None:
