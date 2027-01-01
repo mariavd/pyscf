@@ -208,7 +208,8 @@ class CCSD(lib.StreamObject):
     the truncated method. For atoms and linear molecules it vanishes.
 
     The state is that of the SCF calculation: near a crossing of states both of
-    them need a calculation. There are no densities, forces or excited states.
+    them need a calculation. There are no densities or forces. EOMEE() gives
+    excited states.
     """
     conv_tol = 1e-8
     conv_tol_normt = 1e-6
@@ -299,3 +300,8 @@ class CCSD(lib.StreamObject):
         logger.timer(self, "London CCSD(T)", *t0)
         logger.note(self, "E(CCSD(T)) = %.15g  E(T) = %.15g", self.e_tot + et, et)
         return et
+
+    def EOMEE(self, nroots=1, delta_ms=0, follow=None):
+        """Excitation energies with EOM-CCSD, see pyscf.london.eom_ccsd"""
+        from pyscf.london import eom_ccsd
+        return eom_ccsd.EOMEE(self, nroots, delta_ms, follow)
