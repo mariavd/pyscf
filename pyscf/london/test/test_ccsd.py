@@ -122,19 +122,32 @@ class KnownValues(unittest.TestCase):
             ref._eri = lib.dot(mf.with_df._cderi.real.T, mf.with_df._cderi.real)
             solve(ref, mf.make_rdm1().real)
             self.assertAlmostEqual(ref.e_tot, mf.e_tot, 9)
-            e = correlate(mf)
+            e = correlate(mf, auxbasis="scf")
             self.check(e, reference(cc.UCCSD(ref)))
             self.assertAlmostEqual(e[0], mp.UMP2(ref).kernel()[0], 8)
-            self.check(correlate(mf, 1), reference(cc.UCCSD(ref, frozen=1)))
+            self.check(correlate(mf, 1, "scf"), reference(cc.UCCSD(ref, frozen=1)))
 
     def test_fitting_error(self):
-        """Exact four-index integrals, without a field: 0.1 mEh with the default
-        auxiliary basis, less with a set for correlation energies"""
+        """Exact four-index integrals, without a field: 0.1 mEh with the auxiliary
+        basis of the SCF calculation, less with sets for correlation energies"""
         mol = molecule("O 0 0 0; H 0 1.4 1.1; H 0 -1.4 1.1", "cc-pvdz")
         ref = reference(cc.CCSD(solve(scf.RHF(mol))))
         mf = solve(london.RHF(mol, (0, 0, 0)))
-        self.check(correlate(mf), ref, 1e-4)
+        self.check(correlate(mf, auxbasis="scf"), ref, 1e-4)
+        self.check(correlate(mf), ref, 3e-5)
         self.check(correlate(mf, auxbasis="cc-pvqz-ri"), ref, 3e-5)
+
+    def test_default_auxbasis(self):
+        """A large auxiliary basis, unless that of the SCF calculation is asked for"""
+        for atom in ("O 0 0 0; H 1.1 .5 1.4", "O 0 0 0; H 1.1 .5 1.4; ghost-H 0 -2 0"):
+            mol = molecule(atom, spin=1)
+            mf = solve(london.UHF(mol, (.1, -.05, .2)))
+            new, old = correlate(mf), correlate(mf, auxbasis="scf")
+            self.check(new, correlate(mf, auxbasis=mp2.large_auxbasis(mol)), 1e-10)
+            self.check(old, correlate(mf, auxbasis=df.make_auxbasis(mol)), 1e-10)
+            self.assertGreater(abs(new - old).max(), 1e-6)
+            self.assertIs(mp2.fitting(mf, "scf"), mf.with_df)
+            self.assertIsNone(mf.with_df.auxbasis)
 
     def test_core_correlation(self):
         """Tight s functions and g functions, all electrons correlated: exact
@@ -171,13 +184,13 @@ class KnownValues(unittest.TestCase):
         ref.converged = True
         ref.e_tot = ref.energy_tot(ref.make_rdm1())
         self.assertAlmostEqual(ref.e_tot, mf.e_tot, 9)
-        self.check(correlate(mf), reference(cc.GCCSD(ref)))
+        self.check(correlate(mf, auxbasis="scf"), reference(cc.GCCSD(ref)))
 
     def test_stored(self):
         """Carbon at 0.3 au, two and four unpaired electrons"""
         for spin, ref in ((2, REF2), (4, REF4)):
             mf = solve(london.UHF(molecule("C 0 0 0", "aug-cc-pvdz", spin), (0, 0, .3)).density_fit(FIT))
-            self.check(np.append(mf.e_tot, correlate(mf)), ref, 1e-7)
+            self.check(np.append(mf.e_tot, correlate(mf, auxbasis="scf")), ref, 1e-7)
 
     def test_molecule_in_field(self):
         """GCCSD(T) of PySCF with the complex integrals of this package"""
@@ -185,14 +198,14 @@ class KnownValues(unittest.TestCase):
                               ("C 0 0 0; H 2.3 0 .4", 5, (0, 0, .5))):
             mol = molecule(atom, spin=spin)
             mf = solve(london.UHF(mol, B).density_fit(FIT))
-            e = correlate(mf)
+            e = correlate(mf, auxbasis="scf")
             self.assertLess(e[2], -1e-6)
             self.check(e, general_ccsd(mf))
 
     def test_complex_energy(self):
         """A molecule without symmetry: the energy has an imaginary part"""
         mf = solve(london.UHF(molecule("O 0 0 0; H .3 1.8 .1; H 2.1 -.5 .4"), (.1, .17, .2)))
-        mycc = mf.CCSD()
+        mycc = mf.CCSD(auxbasis="scf")
         mycc.conv_tol, mycc.conv_tol_normt = 1e-10, 1e-8
         mycc.kernel()
         et = mycc.ccsd_t()
@@ -215,7 +228,7 @@ class KnownValues(unittest.TestCase):
         def energy(alpha, beta):
             a, b = np.radians((alpha, beta))
             mf = solve(london.RHF(mol, .5 * np.array((np.sin(b), -np.sin(a) * np.cos(b), np.cos(a) * np.cos(b)))))
-            mycc = mf.CCSD()
+            mycc = mf.CCSD(auxbasis="scf")
             mycc.conv_tol, mycc.conv_tol_normt = 1e-10, 1e-8
             mycc.kernel()
             self.assertTrue(mycc.converged)
@@ -224,7 +237,7 @@ class KnownValues(unittest.TestCase):
         for angles in ((33, 0), (0, 30), (90, 30)):
             self.assertLess(abs(energy(*angles)[1].e_corr_imag), 1e-10)
         mf, mycc = energy(33, 30)
-        # the same with PySCF GCCSD
+        # the same with PySCF GCCSD and the same integrals
         self.check([mf.e_tot, mycc.e_corr], [-75.665376900, -.138010682])
         self.check(mycc.e_corr_imag, 4.1120e-6, 2e-9)
 
@@ -233,21 +246,21 @@ class KnownValues(unittest.TestCase):
         B = (.1, .05, .2)
         h2 = "H 0 0 0; H 0 .8 1.3"
         mf = solve(london.UHF(molecule(h2, "6-31g**"), B))
-        e1 = correlate(mf)
+        e1 = correlate(mf, auxbasis="scf")
         # the open-shell states are higher in this field
         self.assertAlmostEqual(e1[1], full_ci(mf), 8)
         self.assertAlmostEqual(e1[2], 0, 12)
         pair = solve(london.RHF(molecule(h2 + "; H 300 0 0; H 300 .8 1.3", "6-31g**"), B))
         self.assertAlmostEqual(pair.e_tot, 2 * mf.e_tot, 7)
-        self.check(correlate(pair), 2 * e1, 1e-7)
+        self.check(correlate(pair, auxbasis="scf"), 2 * e1, 1e-7)
         # triplet, lower than the singlet in a strong field
         mf = solve(london.UHF(molecule("H 0 0 0; H 2 0 .5", "6-31g**", 2), (0, .1, .8)))
-        self.assertAlmostEqual(correlate(mf)[1], full_ci(mf), 8)
+        self.assertAlmostEqual(correlate(mf, auxbasis="scf")[1], full_ci(mf), 8)
 
     def test_triples(self):
         """Three electrons: (T) brings the energy closer to full CI"""
         mf = solve(london.UHF(molecule("H 0 0 0; H 2.2 0 0; H .8 1.9 .3", "6-31g", 3), (0, 0, 1.)))
-        e, exact = correlate(mf), full_ci(mf)
+        e, exact = correlate(mf, auxbasis="scf"), full_ci(mf)
         self.assertLess(abs(e[1] + e[2] - exact), .3 * abs(e[1] - exact))
 
     def test_invariance(self):
@@ -340,7 +353,7 @@ class KnownValues(unittest.TestCase):
             dm0 += np.kron([[1, np.exp(-1j*phi)], [np.exp(1j*phi), 1]], np.diag((np.arange(n) // 2 == i) / 4.))
         mf = solve(london.GHF(mol, (0, 0, .1)), dm0)
         self.assertIsNone(mp2.reference_spaces(mf)[0].spin)
-        eris = ccsd._ERIs(mf)
+        eris = ccsd._ERIs(mf, auxbasis="scf")
         amps = ccsd._SpinOrbitals.initial_amps(eris)
         ref, eris0 = general_eris(mf)
         amps0 = ref.init_amps(eris0)[1:]

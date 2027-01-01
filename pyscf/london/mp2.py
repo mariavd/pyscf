@@ -26,21 +26,33 @@ The auxiliary functions are real, therefore B[P,q,p] = B[P,p,q]^* and there is
 no complex conjugation in (pq|rs). The Zeeman energy is contained in the
 orbital energies of UHF and GHF.
 
-The auxiliary basis is that of the SCF calculation unless auxbasis is given. If
-all electrons are correlated in an uncontracted or core-valence basis set, use
-auxbasis=large_auxbasis(mol). Largest errors of the MP2 and CCSD correlation
-energies of two states of the carbon atom at 0.3 au, in millihartree, in
-uncontracted aug-cc-pVTZ without and with additional d and g functions:
+The auxiliary basis of the correlation energy is large_auxbasis(mol), a larger one than
+that of the SCF calculation. With the keyword auxbasis
+
+    auxbasis="scf"     the auxiliary basis and integrals of the SCF calculation: faster
+                       and with less memory
+    auxbasis=...       any other auxiliary basis, a name or a dictionary
+
+Largest errors of the MP2 and CCSD correlation energies of two states of the carbon
+atom at 0.3 au, all electrons correlated, in millihartree, in uncontracted
+aug-cc-pVTZ without and with additional d and g functions:
 
                                   aug-cc-pVTZ     with d and g
-    default, even-tempered        0.00   0.08     0.54   0.37
+    "scf", default of the SCF     0.00   0.08     0.54   0.37
     "aug-cc-pv5z-ri"              0.11   0.05     0.11   0.05
     large_auxbasis(mol)           0.00   0.00     0.00   0.00
 
-The default stops at too low angular momenta, for every ratio of the exponents.
-Sets for valence correlation such as "aug-cc-pv5z-ri" have no tight functions
-for the 1s electrons, which costs millihartrees in core-valence basis sets. They
-are good for a frozen core. Energy differences are less sensitive.
+The default of the SCF calculation stops at too low angular momenta, for every ratio
+of the exponents. Sets for valence correlation such as "aug-cc-pv5z-ri" have no tight
+functions for the 1s electrons, which costs millihartrees in core-valence basis sets.
+They are good for a frozen core. Energy differences are less sensitive.
+
+The orbital energies are those of the SCF calculation. With two different auxiliary
+bases the excitation energies of EOM-CCSD have errors of up to 0.1 millihartree, and
+relations between states, such as the Zeeman splitting, hold only approximately. Use the
+large set in the SCF calculation as well for consistent results:
+
+    mf = london.UHF(mol, B).density_fit(large_auxbasis(mol))
 """
 
 import numpy as np
@@ -188,9 +200,12 @@ def reference_spaces(mf, frozen=None, tol=1e-4):
 
 
 def fitting(mf, auxbasis=None):
-    """The density fitting of the SCF calculation, or one with another auxiliary basis"""
-    if auxbasis is None:
+    """Density fitting for the correlation energy. auxbasis: None for large_auxbasis(mol),
+    "scf" for that of the SCF calculation, or another auxiliary basis"""
+    if isinstance(auxbasis, str) and auxbasis.lower() == "scf":
         return mf._sync_df()
+    if auxbasis is None:
+        auxbasis = large_auxbasis(mf.mol)
     return LondonDF(mf.mol, mf.B, mf.origin, auxbasis)
 
 
@@ -253,7 +268,7 @@ class MP2(lib.StreamObject):
             spin for RHF and UHF (or a pair), two-component orbitals for GHF.
             Default: all electrons are correlated.
         auxbasis : auxiliary basis for the correlation energy, see the module mp2.
-            Default: that of the SCF calculation.
+            Default: large_auxbasis(mol); "scf" for that of the SCF calculation.
 
     Attributes:
         e_corr, e_tot : correlation and total energy
