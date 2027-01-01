@@ -87,7 +87,8 @@ def grad_int3c2e(mol, auxmol, B, origin, gamma, max_memory=500):
     the positions of the atoms.
 
     gamma(i0, i1) returns gamma for the functions i0 <= i < i1 as a complex
-    array of shape (i1-i0, i1, naux). Elements with j > i are overwritten. max_memory (MB) limits the size of these blocks.
+    array of shape (i1-i0, i1, naux). Elements with j > i are overwritten.
+    max_memory (MB) limits the size of these blocks.
 
     Returns two arrays, one for the atoms of mol and one for those of auxmol.
     Derivatives of a London orbital that only change its phase as a whole are
