@@ -108,7 +108,7 @@ def update_lambda(eris, t1, t2, l1, l2, imds):
     new1 -= einsum("ik,ka->ia", mij, tmp) + einsum("ca,ic->ia", mba, tmp)
 
     d1 = eris.eocc[:, None] - eris.evir
-    return eris.conserve_spin(new1 / d1, new2 / (d1[:, None, :, None] + d1[:, None]))
+    return new1 / d1, new2 / (d1[:, None, :, None] + d1[:, None])
 
 
 def solve_lambda(mycc):
@@ -123,7 +123,7 @@ def solve_lambda(mycc):
     adiis = lib.diis.DIIS(mycc)
     adiis.space = mycc.diis_space
     for cycle in range(1, mycc.max_cycle + 1):
-        new1, new2 = update_lambda(eris, t1, t2, l1, l2, imds)
+        new1, new2 = eris.conserve_spin(*update_lambda(eris, t1, t2, l1, l2, imds))
         norm = np.sqrt(np.linalg.norm(new1 - l1)**2 + np.linalg.norm(new2 - l2)**2)
         amp = adiis.update(np.append(new1.ravel(), new2.ravel()))
         l1, l2 = amp[:t1.size].reshape(t1.shape), amp[t1.size:].reshape(t2.shape)

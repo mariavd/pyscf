@@ -109,7 +109,8 @@ class _ERIs:
     def conserve_spin(self, t1, t2):
         """Remove amplitudes that change the spin, in place. They vanish for a collinear
         state, but if a state with another spin is lower in energy, the iterations
-        increase their numerical noise."""
+        increase their numerical noise. The solvers call this after every iteration;
+        update_amps itself is the plain equations, whose derivative is the EOM matrix."""
         if self.spin is not None:
             so, sv = self.spin
             t1[so[:, None] != sv] = 0
@@ -188,7 +189,7 @@ def update_amps(eris, t1, t2):
     r2 -= _perm_ab(einsum("ma,mbij->ijab", t1, eris.ovoo))
 
     d1 = eris.eocc[:, None] - eris.evir
-    return eris.conserve_spin(r1 / d1, r2 / (d1[:, None, :, None] + d1[:, None]))
+    return r1 / d1, r2 / (d1[:, None, :, None] + d1[:, None])
 
 
 def triples_energy(eris, t1, t2):
@@ -214,7 +215,10 @@ def triples_energy(eris, t1, t2):
 class _SpinOrbitals:
     """The functions of uccsd.py that kernel() needs, for spin orbitals"""
     energy = staticmethod(energy)
-    update_amps = staticmethod(update_amps)
+
+    @staticmethod
+    def update_amps(eris, t1, t2):
+        return eris.conserve_spin(*update_amps(eris, t1, t2))
 
     @staticmethod
     def initial_amps(eris):

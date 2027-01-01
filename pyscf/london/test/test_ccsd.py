@@ -300,8 +300,8 @@ class KnownValues(unittest.TestCase):
         self.check(g.cc.e_corr, mf.cc.e_corr, 1e-9)
         self.check(g.cc.ccsd_t(), mf.cc.ccsd_t(), 1e-9)
         eris, t1, t2 = g.cc._eris, g.cc.t1, g.cc.t2
-        for cycle in range(40):  # without DIIS
-            t1, t2 = ccsd.update_amps(eris, t1, t2)
+        for cycle in range(40):  # without DIIS, as in the solver
+            t1, t2 = eris.conserve_spin(*ccsd.update_amps(eris, t1, t2))
         self.assertLess(max(abs(t1 - g.cc.t1).max(), abs(t2 - g.cc.t2).max()), 1e-7)
         n = mol.nao
         dm = g.cc.make_rdm1()
