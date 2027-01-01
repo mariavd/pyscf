@@ -15,7 +15,7 @@
 
 import unittest
 import numpy as np
-from pyscf import gto, scf, mp, cc, fci, lib, london
+from pyscf import gto, scf, mp, cc, df, fci, lib, london
 from pyscf.cc import gccsd, gccsd_t
 from pyscf.scf.addons import smearing
 from pyscf.london import mp2, ccsd
@@ -131,6 +131,25 @@ class KnownValues(unittest.TestCase):
         self.check(correlate(mf), ref, 1e-4)
         self.check(correlate(mf, auxbasis="cc-pvqz-ri"), ref, 3e-5)
 
+    def test_core_correlation(self):
+        """Tight s functions and g functions, all electrons correlated: exact
+        four-index integrals, without a field"""
+        bas = gto.uncontract(gto.basis.load("cc-pvdz", "C")) + [[3, [.8, 1.]], [4, [.6, 1.]]]
+        mol = molecule("C 0 0 0", bas, 4)
+        uhf = solve(scf.UHF(mol))
+        ref = reference(cc.UCCSD(uhf))[:2]
+        aux = mp2.large_auxbasis(mol)
+        mf = solve(london.UHF(mol, (0, 0, 0)).density_fit(aux), uhf.make_rdm1())
+
+        def energies(auxbasis):
+            mycc = ccsd.CCSD(mf, auxbasis=auxbasis)
+            mycc.kernel()
+            return np.array((mycc.emp2, mycc.e_corr))
+        self.check(energies(aux), ref, 5e-6)
+        # the sets that should not be used here
+        self.assertGreater(abs(energies("aug-cc-pv5z-ri") - ref).max(), 2e-5)
+        self.assertGreater(abs(energies(df.make_auxbasis(mol)) - ref).max(), 1e-4)
+
     def test_atom_in_field(self):
         """Atom at the gauge origin: no London phases, GCCSD(T) of PySCF with
         its own transformation of real integrals"""
@@ -177,6 +196,29 @@ class KnownValues(unittest.TestCase):
         self.assertGreater(abs(e.imag), 1e-7)
         self.check([mycc.e_corr + 1j * mycc.e_corr_imag, et - 1j * mycc.e_t_imag],
                    [e, gccsd_t.kernel(ref, eris, verbose=0)])
+
+    def test_tilted_water(self):
+        """Water in a tilted field, as in Mol. Phys. 119, e1968056 (2021), Fig. 8, in a
+        small basis: the energy is real if a component of the field vanishes"""
+        h = np.radians(102.21 / 2)
+        y, z = .9644 * np.sin(h), -.9644 * np.cos(h)
+        mol = gto.M(atom=[("O", (0, 0, 0)), ("H", (0, y, z)), ("H", (0, -y, z))], basis="6-31g", verbose=0)
+
+        def energy(alpha, beta):
+            a, b = np.radians((alpha, beta))
+            mf = solve(london.RHF(mol, .5 * np.array((np.sin(b), -np.sin(a) * np.cos(b), np.cos(a) * np.cos(b)))))
+            mycc = mf.CCSD()
+            mycc.conv_tol, mycc.conv_tol_normt = 1e-10, 1e-8
+            mycc.kernel()
+            self.assertTrue(mycc.converged)
+            return mf, mycc
+
+        for angles in ((33, 0), (0, 30), (90, 30)):
+            self.assertLess(abs(energy(*angles)[1].e_corr_imag), 1e-10)
+        mf, mycc = energy(33, 30)
+        # the same with PySCF GCCSD
+        self.check([mf.e_tot, mycc.e_corr], [-75.665376900, -.138010682])
+        self.check(mycc.e_corr_imag, 4.1120e-6, 2e-9)
 
     def test_full_ci(self):
         """Two electrons in a field: CCSD is exact. Size consistency."""
