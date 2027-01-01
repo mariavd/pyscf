@@ -314,6 +314,86 @@ class KnownValues(unittest.TestCase):
                 [0.,1.,1.,1.,1.,1.,0.,1.,1.,1.,1.,1.,
                  0.,0.,0.,0.,0.,0.,0.,0.,0.,0.,0.,0.,0.,0.])
 
+    def test_rkb_diffuse_h2(self):
+        # Four SS directions are below 1e-6, although LL is full rank.
+        # Independent truncation skipped the lowest two electronic spinors.
+        h2 = gto.M(atom='H 0 0 0; H 0 0 .7414', basis='aug-cc-pvdz', verbose=0)
+        n = h2.nao_2c()
+        for cls in (scf.dhf.DHF, scf.dhf.RDHF):
+            with self.subTest(method=cls.__name__), lib.temporary_env(
+                    scf.hf, remove_overlap_zero_eigenvalue=True,
+                    overlap_zero_eigenvalue_threshold=1e-6):
+                method = cls(h2).run()
+                self.assertTrue(method.converged)
+                self.assertEqual(method.mo_coeff.shape, (2*n, 2*n))
+                numpy.testing.assert_array_equal(numpy.flatnonzero(method.mo_occ), [n,n+1])
+                self.assertAlmostEqual(method.e_tot, -1.12880468014, 8)
+                # Filling the correct pair alone can recover the energy
+                # while leaving an incorrect virtual spectrum.
+                self.assertAlmostEqual(method.mo_energy[n+2], .06147612, 6)
+
+    def test_rkb_projected_overlap(self):
+        h2 = gto.M(atom='H 0 0 0; H 0 0 .7414', basis='aug-cc-pvdz', verbose=0)
+        n = h2.nao_2c()
+        for cls in (scf.dhf.DHF, scf.dhf.RDHF):
+            with self.subTest(method=cls.__name__), lib.temporary_env(
+                    scf.hf, remove_overlap_zero_eigenvalue=True,
+                    overlap_zero_eigenvalue_threshold=1e-3):
+                method = cls(h2)
+                s = method.get_ovlp()
+                x = method.check_linear_dependency(s)
+                # This cutoff removes a large-component pair. Its kinetic
+                # image must be removed from SS even if the metrics differ.
+                m = n - 2
+                self.assertEqual(x.shape, (2*n, 2*m))
+                numpy.testing.assert_allclose(x.conj().T @ s @ x, numpy.eye(2*m), atol=1e-10)
+                _, v = numpy.linalg.eigh(s[:n,:n])
+                for block in (x[:n], x[n:]):
+                    numpy.testing.assert_allclose(v[:,:2].conj().T @ block, 0, atol=1e-9)
+                e, c = method.eig(method.get_hcore(), s, x=x)
+                self.assertEqual(numpy.count_nonzero(e < -lib.param.LIGHT_SPEED**2), m)
+                numpy.testing.assert_allclose(c.conj().T @ s @ c, numpy.eye(2*m), atol=1e-10)
+
+    def test_rkb_speed_of_light(self):
+        # Scaling c changes the SS norm but cannot change the RKB rank.
+        hf = gto.M(atom='H 0 0 .917; F 0 0 0', basis='cc-pvdz', verbose=0)
+        n = hf.nao_2c()
+        with lib.temporary_env(lib.param, LIGHT_SPEED=10*lib.param.LIGHT_SPEED):
+            for cls in (scf.dhf.DHF, scf.dhf.RDHF):
+                method = cls(hf)
+                s = method.get_ovlp()
+                x = method.check_linear_dependency(s)
+                self.assertEqual(x.shape, (2*n, 2*n))
+                e, c = method.eig(method.get_hcore(), s, x=x)
+                self.assertEqual(numpy.count_nonzero(e < -lib.param.LIGHT_SPEED**2), n)
+                occ = method.get_occ(e, c)
+                numpy.testing.assert_array_equal(numpy.flatnonzero(occ),
+                                                 numpy.arange(n, n+hf.nelectron))
+
+    def test_rkb_singular_small_component(self):
+        he = gto.M(atom='He 0 0 0', basis='cc-pvdz', verbose=0)
+        n = he.nao_2c()
+        for cls in (scf.dhf.DHF, scf.dhf.RDHF):
+            method = cls(he)
+            s = method.get_ovlp()
+            s[n:,n:] = numpy.kron(numpy.ones((n//2, n//2)), numpy.eye(2))
+            with self.assertRaisesRegex(numpy.linalg.LinAlgError, 'small-component'):
+                method.check_linear_dependency(s)
+
+    def test_unbalanced_occupations(self):
+        # Simulate the old independent SS truncation on an ordered spectrum.
+        with self.assertRaisesRegex(ValueError, 'Unbalanced Dirac spectrum'):
+            mf.get_occ(mf.mo_energy[2:])
+        with self.assertRaisesRegex(ValueError, 'Unbalanced Dirac spectrum'):
+            mf.get_occ(mf.mo_energy[1:])
+
+    def test_no_virtual_spinors(self):
+        he = gto.M(atom='He 0 0 0', basis='sto-3g', verbose=0)
+        method = scf.dhf.DHF(he).run()
+        self.assertTrue(method.converged)
+        numpy.testing.assert_array_equal(method.mo_occ, [0,0,1,1])
+        self.assertNotIn('gap', method.scf_summary)
+
     def test_x2c(self):
         mfx2c = mf.x2c().run()
         self.assertAlmostEqual(mfx2c.e_tot, -76.032703699443999, 9)
