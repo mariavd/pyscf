@@ -108,7 +108,7 @@ def update_lambda(eris, t1, t2, l1, l2, imds):
     new1 -= einsum("ik,ka->ia", mij, tmp) + einsum("ca,ic->ia", mba, tmp)
 
     d1 = eris.eocc[:, None] - eris.evir
-    return new1 / d1, new2 / (d1[:, None, :, None] + d1[:, None])
+    return eris.conserve_spin(new1 / d1, new2 / (d1[:, None, :, None] + d1[:, None]))
 
 
 def solve_lambda(mycc):

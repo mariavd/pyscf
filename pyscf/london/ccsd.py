@@ -46,7 +46,10 @@ einsum = lib.einsum
 class _ERIs:
     """Antisymmetrized integrals <pq||rs> over the orbitals of all spaces, one
     after the other, and the factors of the virtual orbitals in every space,
-    bvv[a,P,b]"""
+    bvv[a,P,b]
+
+    spin : for a collinear GHF state the spins of the occupied and virtual orbitals"""
+    spin = None
 
     def __init__(self, mf, frozen=None, auxbasis=None, log=None):
         spaces = reference_spaces(mf, frozen)
@@ -55,6 +58,8 @@ class _ERIs:
         self.nocc, self.nvir = o, v = sum(nocc), sum(nvir)
         self.eocc = np.hstack([s.mo_energy[:s.nocc] for s in spaces])
         self.evir = np.hstack([s.mo_energy[s.nocc:] for s in spaces])
+        if len(spaces) == 1 and spaces[0].spin is not None:
+            self.spin = spaces[0].spin[:o], spaces[0].spin[o:]
         # space of every occupied orbital, range of the virtual orbitals
         self.label = np.repeat(np.arange(len(spaces)), nocc)
         p = np.append(0, np.cumsum(nocc))
@@ -100,6 +105,18 @@ class _ERIs:
     def from_blocks(cls, ueris):
         """The same object from uccsd._UERIs"""
         return ueris.spin_orbital(cls.__new__(cls))
+
+    def conserve_spin(self, t1, t2):
+        """Remove amplitudes that change the spin, in place. They vanish for a collinear
+        state, but if a state with another spin is lower in energy, the iterations
+        increase their numerical noise."""
+        if self.spin is not None:
+            so, sv = self.spin
+            t1[so[:, None] != sv] = 0
+            sab = sv[:, None] + sv
+            for i, j in np.ndindex(len(so), len(so)):
+                t2[i, j][sab != so[i] + so[j]] = 0
+        return t1, t2
 
     def ladder(self, tau, maxsize=2**22):
         """1/2 sum_ef <ab||ef> tau_ij^ef = sum_ef <ab|ef> tau_ij^ef"""
@@ -171,7 +188,7 @@ def update_amps(eris, t1, t2):
     r2 -= _perm_ab(einsum("ma,mbij->ijab", t1, eris.ovoo))
 
     d1 = eris.eocc[:, None] - eris.evir
-    return r1 / d1, r2 / (d1[:, None, :, None] + d1[:, None])
+    return eris.conserve_spin(r1 / d1, r2 / (d1[:, None, :, None] + d1[:, None]))
 
 
 def triples_energy(eris, t1, t2):
@@ -190,7 +207,7 @@ def triples_energy(eris, t1, t2):
             connected = connected + sign * x
             disconnected = disconnected + sign * np.multiply.outer(t1[p], vvoo[q, r])
         connected, disconnected = antisym(connected), antisym(disconnected)
-        et += (connected.conj() * (connected + disconnected) / (eo[i] + eo[j] + eo[k] - dabc)).sum()
+        et += (connected * (connected + disconnected).conj() / (eo[i] + eo[j] + eo[k] - dabc)).sum()
     return et / 6
 
 
@@ -203,7 +220,7 @@ class _SpinOrbitals:
     def initial_amps(eris):
         t1 = np.zeros((eris.nocc, eris.nvir), dtype=np.complex128)
         d1 = eris.eocc[:, None] - eris.evir
-        return t1, eris.oovv.conj() / (d1[:, None, :, None] + d1[:, None])
+        return eris.conserve_spin(t1, eris.oovv.conj() / (d1[:, None, :, None] + d1[:, None]))
 
     @staticmethod
     def pack(t1, t2):

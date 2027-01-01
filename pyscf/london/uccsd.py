@@ -472,6 +472,6 @@ def triples_energy(eris, t1, t2):
                 disconnected(y.transpose(order), s, *triple, spins)
         e = sum(eris.eocc[label[z]][index[z]] for z in (i, j, k))
         z = x / (e - ea[:, None, None] - eb[:, None] - ec)
-        term = np.vdot(x, z) + np.dot(z.ravel(), y.ravel())
+        term = np.vdot(x, z) + np.dot(z.ravel(), y.ravel()).conj()
         et += term / (6 if key in ("aaa", "bbb") else 2)
     return et

@@ -46,8 +46,9 @@ are good for a frozen core. Energy differences are less sensitive.
 import numpy as np
 from pyscf import lib
 from pyscf.lib import logger
-from pyscf.scf import hf, uhf
+from pyscf.scf import hf, uhf, ghf
 from pyscf.dft import rks
+from pyscf.london import int1e
 from pyscf.london.df import LondonDF
 
 
@@ -59,7 +60,11 @@ class Space:
         mo_energy : diagonal of the Fock matrix
         nocc : number of correlated occupied orbitals
         frozen_coeff, frozen_energy : occupied orbitals that are not correlated
+        spin : for two-component orbitals of a collinear state the spin of every
+            orbital, 1 or -1, otherwise None
     """
+    spin = None
+
     def __init__(self, mo_coeff, mo_energy, nocc, frozen_coeff, frozen_energy):
         self.mo_coeff = mo_coeff
         self.mo_energy = mo_energy
@@ -87,10 +92,53 @@ def _nfrozen(mf, frozen, nocc):
     return [int(x) for x in frozen]
 
 
+def _spin_matrix(mf):
+    """Matrix (+1 and -1) of the spin along the field. Without a field the direction is
+    the one in which the spin density of a GHF state is largest."""
+    from pyscf.london.scf import spin_frame
+    s = int1e.get_ovlp(mf.mol, mf.B, mf.origin)
+    u = spin_frame(mf.B)
+    axis = (np.outer(u[:, 0], u[:, 0].conj()) - np.outer(u[:, 1], u[:, 1].conj()))
+    if not np.any(mf.B):
+        n = len(s)
+        p = np.asarray(mf.make_rdm1()).reshape(2, n, 2, n).transpose(0, 2, 1, 3)
+        pauli = np.array((((0, 1), (1, 0)), ((0, -1j), (1j, 0)), ((1, 0), (0, -1))))
+        m = lib.einsum("xts,stpq->xpq", pauli, p).dot(s)
+        w, v = np.linalg.eigh(np.einsum("xpq,yqp->xy", m, m).real)
+        if w[-1] > 1e-8:
+            axis = np.einsum("x,xst->st", v[:, -1], pauli)
+    return np.kron(axis, s)
+
+
+def _separate_spins(sz, c, e, tol):
+    """Rotate orbitals of one set, all occupied or all virtual ones, to spin
+    eigenstates. Orbitals of the same energy can be mixtures of both spins.
+
+    Returns:
+        orbitals, energies and spins, or None if the set is not invariant under the
+        rotation of the spin. The deviation is quadratic in the errors of the orbitals.
+    """
+    w, x = np.linalg.eigh(c.conj().T.dot(sz).dot(c))
+    if abs(abs(w) - 1).max(initial=0) > tol**2:
+        return None
+    f = (x.conj().T * e).dot(x)
+    if abs(f[np.ix_(w > 0, w < 0)]).max(initial=0) > tol:
+        return None
+    energy, out = np.zeros(len(e)), np.zeros_like(x)
+    for idx in (np.where(w > 0)[0], np.where(w < 0)[0]):
+        energy[idx], y = np.linalg.eigh(f[np.ix_(idx, idx)])
+        out[:, idx] = x[:, idx].dot(y)
+    order = np.argsort(energy, kind="stable")
+    return c.dot(out[:, order]), energy[order], np.sign(w[order]).astype(int)
+
+
 def reference_spaces(mf, frozen=None, tol=1e-4):
     """The spaces of a converged SCF calculation. The Fock matrix is evaluated
     again: mo_energy may contain a level shift, and the working equations hold
-    only if the matrix is diagonal."""
+    only if the matrix is diagonal.
+
+    The orbitals of a collinear GHF state are made eigenfunctions of the spin along
+    the field, and Space.spin contains their spins."""
     check_method(mf)
     mf.check_solution()
     full = 2 if isinstance(mf, hf.RHF) else 1
@@ -117,8 +165,16 @@ def reference_spaces(mf, frozen=None, tol=1e-4):
                                "tightly." % off)
         i, a = np.where(ni > 0)[0], np.where(ni == 0)[0]
         i, a = i[np.argsort(e[i], kind="stable")], a[np.argsort(e[a], kind="stable")]
-        idx = np.append(i[nf:], a)
-        spaces.append(Space(ci[:, idx], e[idx], len(i) - nf, ci[:, i[:nf]], e[i[:nf]]))
+        co, eo, cv, ev, spin = ci[:, i], e[i], ci[:, a], e[a], None
+        if isinstance(mf, ghf.GHF):
+            sz = _spin_matrix(mf)
+            sets = [_separate_spins(sz, co, eo, tol), _separate_spins(sz, cv, ev, tol)]
+            if None not in sets:
+                (co, eo, so), (cv, ev, sv) = sets
+                spin = np.append(so[nf:], sv)
+        spaces.append(Space(np.hstack([co[:, nf:], cv]), np.append(eo[nf:], ev), len(i) - nf,
+                            co[:, :nf], eo[:nf]))
+        spaces[-1].spin = spin
     occupied = np.hstack([s.mo_energy[:s.nocc] for s in spaces])
     virtual = np.hstack([s.mo_energy[s.nocc:] for s in spaces])
     if occupied.size and virtual.size:
@@ -145,18 +201,18 @@ def large_auxbasis(mol, beta=1.8):
         beta : ratio of successive exponents. A smaller value gives a larger set.
 
     Returns:
-        basis functions for every element of mol, to be used as auxbasis. They hold
+        basis functions for every kind of atom of mol, to be used as auxbasis. They hold
         the products of all basis functions, up to the sum of the angular momenta.
     """
     out = {}
-    for symbol in mol._basis:
+    for i in range(mol.natm):
+        symbol = mol.atom_symbol(i)  # with the label, if there is one
+        if symbol in out:
+            continue
         shells = {}  # angular momentum: smallest and largest exponent
-        for i in range(mol.natm):
-            if mol.atom_symbol(i) == symbol:
-                for b in mol.atom_shell_ids(i):
-                    e = np.append(mol.bas_exp(b), shells.get(mol.bas_angular(b), ()))
-                    shells[mol.bas_angular(b)] = (e.min(), e.max())
-                break
+        for b in mol.atom_shell_ids(i):
+            e = np.append(mol.bas_exp(b), shells.get(mol.bas_angular(b), ()))
+            shells[mol.bas_angular(b)] = (e.min(), e.max())
         out[symbol] = []
         for l in range(2 * max(shells, default=-1) + 1):
             pairs = [(a, b) for la, a in shells.items() for lb, b in shells.items()

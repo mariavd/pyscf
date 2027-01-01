@@ -75,9 +75,9 @@ def spin_orbitals(mf):
     return g, c, c.conj().T.dot(g.get_hcore()).dot(c), np.einsum("Ppq,Prs->pqrs", bmo, bmo, optimize=True)
 
 
-def general_ccsd(mf, amplitudes=False):
-    """GCCSD and (T) of PySCF with the four-index integrals of a calculation
-    with London orbitals. Only the coupled-cluster programs are independent."""
+def general_eris(mf):
+    """GCCSD object of PySCF and the four-index integrals of a calculation with
+    London orbitals"""
     g, c, h, eri = spin_orbitals(mf)
     o = mf.mol.nelectron
     eri = eri.transpose(0, 2, 1, 3) - eri.transpose(0, 2, 3, 1)
@@ -90,7 +90,12 @@ def general_ccsd(mf, amplitudes=False):
         setattr(eris, name, eri[sl].copy())
     ref = scf.GHF(mf.mol)
     ref.converged, ref.e_tot = True, mf.e_tot
-    ref = cc.GCCSD(ref, mo_coeff=c, mo_occ=(np.arange(c.shape[1]) < o) * 1.)
+    return cc.GCCSD(ref, mo_coeff=c, mo_occ=(np.arange(c.shape[1]) < o) * 1.), eris
+
+
+def general_ccsd(mf, amplitudes=False):
+    """GCCSD and (T) of PySCF. Only the coupled-cluster programs are independent."""
+    ref, eris = general_eris(mf)
     energies = reference(ref, eris)
     return (ref, eris) if amplitudes else energies
 
@@ -194,8 +199,11 @@ class KnownValues(unittest.TestCase):
         ref, eris = general_ccsd(mf, True)
         e = .25 * np.einsum("ijab,ijab", eris.oovv, ref.t2) + .5 * np.einsum("ijab,ia,jb", eris.oovv, ref.t1, ref.t1)
         self.assertGreater(abs(e.imag), 1e-7)
-        self.check([mycc.e_corr + 1j * mycc.e_corr_imag, et - 1j * mycc.e_t_imag],
-                   [e, gccsd_t.kernel(ref, eris, verbose=0)])
+        self.check([mycc.e_corr + 1j * mycc.e_corr_imag, et + 1j * mycc.e_t_imag],
+                   [e, gccsd_t.kernel(ref, eris, verbose=0)], 1e-9)
+        self.assertGreater(abs(mycc.e_t_imag), 1e-7)
+        # the same with the spin-orbital equations
+        self.assertLess(abs(ccsd.triples_energy(mycc._eris, mycc.t1, mycc.t2) - et - 1j * mycc.e_t_imag), 1e-12)
 
     def test_tilted_water(self):
         """Water in a tilted field, as in Mol. Phys. 119, e1968056 (2021), Fig. 8, in a
@@ -275,6 +283,102 @@ class KnownValues(unittest.TestCase):
         ghf = solve(uhf.to_ghf(), uhf.to_ghf().make_rdm1())
         self.assertAlmostEqual(ghf.e_tot, uhf.e_tot, 8)
         self.check(correlate(ghf), correlate(uhf))
+
+    def test_collinear(self):
+        """Closed-shell water as a GHF state. A triplet state is 0.3 hartree lower, and
+        amplitudes that change the spin would grow from numerical noise"""
+        mol = molecule("O 0 0 0; H .3 1.8 .1; H 2.1 -.5 .4")
+        mf = solve(london.RHF(mol, (.13, -.21, .32)))
+        uhf = solve(london.UHF(mol, mf.B), np.array([mf.make_rdm1() / 2] * 2))
+        self.assertAlmostEqual(uhf.e_tot, mf.e_tot, 9)
+        g = uhf.to_ghf()
+        for x in (mf, g):
+            x.cc = x.CCSD()
+            x.cc.conv_tol, x.cc.conv_tol_normt = 1e-11, 1e-9
+            x.cc.kernel()
+            self.assertTrue(x.cc.converged)
+        self.check(g.cc.e_corr, mf.cc.e_corr, 1e-9)
+        self.check(g.cc.ccsd_t(), mf.cc.ccsd_t(), 1e-9)
+        eris, t1, t2 = g.cc._eris, g.cc.t1, g.cc.t2
+        for cycle in range(40):  # without DIIS
+            t1, t2 = ccsd.update_amps(eris, t1, t2)
+        self.assertLess(max(abs(t1 - g.cc.t1).max(), abs(t2 - g.cc.t2).max()), 1e-7)
+        n = mol.nao
+        dm = g.cc.make_rdm1()
+        self.check(dm[:n, :n] + dm[n:, n:], mf.cc.make_rdm1(), 1e-7)
+
+    def test_spin_axis(self):
+        """Spins of the orbitals: along the field or, without a field, any direction, also
+        for orbitals of the same energy that are mixtures of both spins"""
+        rng = np.random.default_rng(1)
+        u = np.linalg.qr(rng.random((2, 2)) + 1j * rng.random((2, 2)))[0]
+        for atom, spin, B in ((OH, 1, (.1, -.05, .2)), (OH, 1, (0, 0, 0)), ("Li 0 0 0; H 0 2.8 1", 0, (0, 0, 0))):
+            mol = molecule(atom, spin=spin)
+            mf = solve(london.UHF(mol, B))
+            g = mf.to_ghf()
+            if not np.any(B):
+                g.mo_coeff = np.kron(u, np.eye(mol.nao)).dot(g.mo_coeff)
+                e = g.mo_energy
+                for idx in (np.where(abs(e - x) < 1e-7)[0] for x in e):
+                    if len(idx) == 2 and len(set(g.mo_occ[idx])) == 1:
+                        g.mo_coeff[:, idx] = g.mo_coeff[:, idx].dot(u)
+                g = solve(mf.to_ghf(), g.make_rdm1())
+            s, = mp2.reference_spaces(g)
+            self.assertEqual(sorted([sum(s.spin[:s.nocc] == x) for x in (1, -1)]),
+                             sorted(mf.nelec))
+            self.assertEqual(s.spin.sum(), 0)
+            self.check(correlate(g, 2), correlate(mf, 1))
+
+    def test_noncollinear(self):
+        """The spins point to the corners of a triangle: all amplitudes are needed. They turn
+        freely about the field, therefore CCSD converges slowly, also in PySCF, and the
+        energies of the first iterations are compared"""
+        mol = molecule("H 0 0 0; H 0 2 .4; H 1.74 1 .1", spin=1)
+        n = mol.nao
+        dm0 = np.zeros((2*n, 2*n), dtype=complex)
+        for i, phi in enumerate((0, 2*np.pi/3, 4*np.pi/3)):
+            dm0 += np.kron([[1, np.exp(-1j*phi)], [np.exp(1j*phi), 1]], np.diag((np.arange(n) // 2 == i) / 4.))
+        mf = solve(london.GHF(mol, (0, 0, .1)), dm0)
+        self.assertIsNone(mp2.reference_spaces(mf)[0].spin)
+        eris = ccsd._ERIs(mf)
+        amps = ccsd._SpinOrbitals.initial_amps(eris)
+        ref, eris0 = general_eris(mf)
+        amps0 = ref.init_amps(eris0)[1:]
+        for cycle in range(8):
+            self.assertAlmostEqual(ccsd.energy(eris, *amps).real, ref.energy(*amps0, eris0), 7)
+            amps, amps0 = ccsd.update_amps(eris, *amps), ref.update_amps(*amps0, eris0)
+        self.assertGreater(np.linalg.norm(amps[0]), .05)
+
+    def test_auxbasis_atoms(self):
+        """Labels of atoms, ghost atoms, a basis set for every atom, heavy elements"""
+        h = [[0, (1.2, 1.)], [1, (.7, 1.)]]
+        plain = molecule("O 0 0 0; H 1.1 .5 1.4; H -1 1 1", {"O": "6-31g", "H": "sto-3g"})
+        cases = [(molecule("O1 0 0 0; H1 1.1 .5 1.4; H2 -1 1 1", {"O": "6-31g", "H": "sto-3g"}),
+                  {"O1": "O", "H1": "H", "H2": "H"}),
+                 (molecule("O1 0 0 0; ghost-H1 1.1 .5 1.4; H -1 1 1", {"O": "6-31g", "H": "sto-3g", "ghost-H1": "sto-3g"}, 1),
+                  {"O1": "O", "GHOST-H1": "H", "H": "H"}),
+                 (molecule("O 0 0 0; ghost-H 1.1 .5 1.4; H -1 1 1", {"O": "6-31g", "H": "sto-3g", "ghost-H": "sto-3g"}, 1),
+                  {"O": "O", "GHOST-H": "H", "H": "H"}),
+                 (molecule("O 0 0 0; X-H 1.1 .5 1.4; H -1 1 1", {"O": "6-31g", "H": "sto-3g", "X-H": "sto-3g"}, 1),
+                  {"O": "O", "X-H": "H", "H": "H"})]
+        ref = mp2.large_auxbasis(plain)
+        naux = df.make_auxmol(plain, ref).nao
+        for mol, names in cases:
+            aux = mp2.large_auxbasis(mol)
+            self.assertEqual({k.upper(): v for k, v in aux.items()}, {k: ref[v] for k, v in names.items()})
+            self.assertEqual(df.make_auxmol(mol, aux).nao, naux)
+        mol = molecule("H1 0 0 0; H2 0 0 1.4; H 0 3 0; H 0 3 1.4", {"H1": h, "H": "sto-3g"})
+        aux = mp2.large_auxbasis(mol)
+        self.assertEqual([max(b[0] for b in aux[x]) for x in ("H1", "H2", "H")], [2, 0, 0])
+        self.assertEqual(aux["H2"], aux["H"])
+        mf = solve(london.RHF(mol, (.02, .05, .1)))
+        self.assertLess(mf.MP2(auxbasis=aux).kernel(), -1e-3)
+        for atom, basis in (("I 0 0 0; H 0 0 3", {"I": "sto-3g", "H": "sto-3g"}),
+                            ("I 0 0 0; H 0 0 3", {"I": "3-21g", "H": "sto-3g"})):
+            mol = molecule(atom, basis)
+            aux = mp2.large_auxbasis(mol)
+            self.assertEqual(max(b[0] for b in aux["I"]), 4)
+            self.assertGreater(df.make_auxmol(mol, aux).nao, 100)
 
     def test_one_electron(self):
         """No correlation energy for one electron and for distant parallel spins"""
