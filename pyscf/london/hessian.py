@@ -14,7 +14,8 @@
 # limitations under the License.
 
 """
-Forces and Hessian in a finite magnetic field, by numerical differentiation.
+Forces and Hessian in a finite magnetic field. The Hessian is a numerical derivative
+of the forces, which are analytic for Hartree-Fock and numerical for DFT.
 
 For every SCF class of pyscf.london::
 
@@ -28,7 +29,7 @@ The displaced geometries use the settings of mf, also those of the density
 fitting. Keep mf.with_df.metric_decomposition = "eig" for an auxiliary basis
 that is nearly redundant.
 
-The SCF energy is stationary with respect to the orbitals. The forces
+The SCF energy is stationary with respect to the orbitals. Numerical forces
 therefore need no SCF calculation at the displaced geometries, only the energy
 of the occupied orbitals after a new orthonormalisation there. The Hessian is
 the numerical derivative of these forces, with an SCF calculation for each
@@ -42,7 +43,9 @@ energy, and a structure can be a saddle point only because of its orientation.
 import numpy as np
 import scipy.linalg
 from pyscf.data import elements, nist
-from pyscf.scf import hf
+from pyscf.scf import hf, ghf
+from pyscf.dft import KohnShamDFT
+from pyscf.london import int1e
 from pyscf.london.scf import _LondonSCF
 
 
@@ -61,19 +64,26 @@ def _occupied(mf):
                                         occ.reshape(-1, occ.shape[-1]))], full
 
 
-def _displaced(mf, coords):
-    """Object at another geometry and the density matrix of the orbitals of mf there"""
-    m = mf.copy()
-    m.reset(mf.mol.set_geom_(coords, unit="Bohr", inplace=False))
-    s = m.get_ovlp()
+def move_orbitals(mf, mol):
+    """Density matrix of the occupied orbitals of mf at the geometry of mol,
+    after a new orthonormalisation there"""
+    s = int1e.get_ovlp(mol, mf.B, mf.origin)
     orbs, full = _occupied(mf)
+    if isinstance(mf, ghf.GHF):
+        s = scipy.linalg.block_diag(s, s)
     dm = []
     for c in orbs:
         # an empty spin has no orbitals to orthonormalise
         q = c.dot(scipy.linalg.inv(scipy.linalg.sqrtm(c.conj().T.dot(s).dot(c)))) if c.shape[1] else c
         dm.append(full * q.dot(q.conj().T))
-    dm = np.array(dm) if np.ndim(mf.mo_occ) == 2 else dm[0]
-    return m, dm
+    return np.array(dm) if np.ndim(mf.mo_occ) == 2 else dm[0]
+
+
+def _displaced(mf, coords):
+    """Object at another geometry and the density matrix of the orbitals of mf there"""
+    m = mf.copy()
+    m.reset(mf.mol.set_geom_(coords, unit="Bohr", inplace=False))
+    return m, move_orbitals(mf, m.mol)
 
 
 def _energy(mf, coords):
@@ -81,12 +91,20 @@ def _energy(mf, coords):
     return m.energy_tot(dm)
 
 
-def gradient(mf, step=2e-3):
+def gradient(mf, step=None):
     """Derivatives of the SCF energy with respect to the nuclear coordinates,
-    shape (natm,3), from central differences with the given step in bohr.
+    shape (natm,3).
 
-    The last atom follows from translational invariance.
+    Analytic for Hartree-Fock (pyscf.london.grad), for DFT from central
+    differences with a step of 0.002 bohr. With the argument step (bohr) always
+    from central differences; the last atom then follows from translational
+    invariance.
     """
+    _occupied(mf)
+    if step is None:
+        if not isinstance(mf, KohnShamDFT):
+            return mf.nuc_grad_method().kernel()
+        step = 2e-3
     x = mf.mol.atom_coords()
     g = np.zeros_like(x)
     for i in range(len(x) - 1):
@@ -98,7 +116,7 @@ def gradient(mf, step=2e-3):
     return g
 
 
-def hessian(mf, step=.01, gradient_step=2e-3, return_asymmetry=False):
+def hessian(mf, step=.01, gradient_step=None, return_asymmetry=False):
     """Second derivatives of the SCF energy, shape (natm,natm,3,3), as in the
     analytic Hessians of PySCF.
 
@@ -107,7 +125,8 @@ def hessian(mf, step=.01, gradient_step=2e-3, return_asymmetry=False):
     state also where states cross. mf needs a tight convergence
     (conv_tol_grad about 1e-6). With return_asymmetry=True also the largest
     difference between H and its transpose before the symmetrisation is
-    returned, a measure of the numerical error.
+    returned, a measure of the numerical error. gradient_step is the argument
+    step of gradient().
     """
     x = mf.mol.atom_coords()
     n = len(x)
