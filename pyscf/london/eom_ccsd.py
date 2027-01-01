@@ -141,7 +141,7 @@ def _orthonormal(vectors, basis=()):
 
 
 def davidson(matvec, guess, diag, nroots, target=None, tol=1e-7, tol_residual=1e-5,
-             max_cycle=100, max_space=None, callback=None):
+             max_cycle=100, max_space=None, callback=None, extra=2):
     """Eigenvalues with the lowest real part, and right eigenvectors, of a
     complex matrix that need not be Hermitian
 
@@ -151,6 +151,8 @@ def davidson(matvec, guess, diag, nroots, target=None, tol=1e-7, tol_residual=1e
         diag : approximate diagonal, for the preconditioner
         target : vectors; the eigenvectors with the largest overlap with them are
             looked for instead of the lowest eigenvalues
+        extra : number of further states that are improved roughly (residual
+            below 0.03), because their order can still change
 
     Returns:
         converged, eigenvalues, normalized eigenvectors, norms of the residuals
@@ -159,7 +161,9 @@ def davidson(matvec, guess, diag, nroots, target=None, tol=1e-7, tol_residual=1e
         max_space = max(20 + 6 * nroots, 2 * len(guess))
     basis = _orthonormal(guess)
     nroots = min(nroots, len(basis))
-    max_space = max(max_space, 2 * nroots + 2)
+    extra = 0 if target is not None else min(extra, len(basis) - nroots)
+    nstates = nroots + extra
+    max_space = max(max_space, 2 * nstates + 2)
     products, last = [], None
     small = np.zeros((0, 0), dtype=np.complex128)
     for cycle in range(1, max_cycle + 1):
@@ -182,14 +186,15 @@ def davidson(matvec, guess, diag, nroots, target=None, tol=1e-7, tol_residual=1e
                 order.append(int(np.argmax(s)))
             order = np.append(order, [k for k in np.argsort(e.real) if k not in order]).astype(int)
         e, c = e[order], c[:, order]
-        x = [sum(b * y for b, y in zip(basis, c[:, k])) for k in range(nroots)]
-        r = [sum(b * y for b, y in zip(products, c[:, k])) - e[k] * x[k] for k in range(nroots)]
+        x = [sum(b * y for b, y in zip(basis, c[:, k])) for k in range(nstates)]
+        r = [sum(b * y for b, y in zip(products, c[:, k])) - e[k] * x[k] for k in range(nstates)]
         norms = np.array([np.linalg.norm(y) for y in r])
-        change = abs(e[:nroots] - last) if last is not None else np.full(nroots, np.inf)
+        change = abs(e[:nstates] - last) if last is not None else np.full(nstates, np.inf)
         converged = (norms < tol_residual) & ((change < tol) | (norms < 1e-3 * tol_residual))
-        last = e[:nroots].copy()
+        converged[nroots:] = norms[nroots:] < .03
+        last = e[:nstates].copy()
         if callback is not None:
-            callback(cycle, n, last, norms)
+            callback(cycle, n, last[:nroots], norms[:nroots])
         if np.all(converged) or cycle == max_cycle:
             break
         trial = []
@@ -199,7 +204,7 @@ def davidson(matvec, guess, diag, nroots, target=None, tol=1e-7, tol_residual=1e
             trial.append(r[k] / d)
         if n + len(trial) > max_space:
             # start again from the best vectors of this space
-            keep = min(n, max(nroots, max_space // 2))
+            keep = min(n, max(nstates, max_space // 2))
             q = np.linalg.qr(c[:, :keep])[0]
             basis = [sum(b * y for b, y in zip(basis, q[:, k])) for k in range(keep)]
             products = [sum(b * y for b, y in zip(products, q[:, k])) for k in range(keep)]
@@ -209,7 +214,7 @@ def davidson(matvec, guess, diag, nroots, target=None, tol=1e-7, tol_residual=1e
             converged = norms < tol_residual
             break
         basis += trial
-    return converged, last, x, norms
+    return converged[:nroots], last[:nroots], x[:nroots], norms[:nroots]
 
 
 class EOMEE(lib.StreamObject):
@@ -234,9 +239,8 @@ class EOMEE(lib.StreamObject):
         v : normalized right eigenvectors, see vector_to_amplitudes
         converged : for every state
 
-    The start vectors are eigenvectors of the block of single excitations. States
-    that are almost pure double excitations can be missed. Use follow for them, or
-    a reference that turns them into single excitations.
+    The start vectors are eigenvectors of the block of single excitations and the
+    doubly excited determinants with the lowest orbital energies.
     """
     conv_tol = 1e-7
     conv_tol_residual = 1e-5
@@ -394,11 +398,10 @@ class EOMEE(lib.StreamObject):
                 for k in np.argsort(-abs(np.linalg.pinv(c).dot(x[select])))[:3]:
                     guess.append(np.zeros(size, dtype=np.complex128))
                     guess[-1][select] = c[:, k]
-        elif len(guess) < nroots:
-            # more states than single excitations
-            d = self.get_diag().real
-            extra = np.argsort(d[ns:], kind="stable")[:2 * nroots] + ns
-            guess = np.vstack([guess] + [np.eye(1, size, k, dtype=np.complex128) for k in extra])
+        else:
+            # and the doubly excited determinants with the lowest orbital energies
+            lowest = ns + np.argsort(self.get_diag()[ns:].real, kind="stable")[:nroots]
+            guess = np.vstack([guess] + [np.eye(1, size, k, dtype=np.complex128) for k in lowest])
         log.timer("London EOM-CCSD intermediates", *t0)
 
         def report(cycle, n, e, norms):
