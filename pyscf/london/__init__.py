@@ -32,7 +32,7 @@ The default auxiliary basis is too small for binding energies in strong fields, 
 to 3 kJ/mol in small hydrogen clusters. For production runs use the larger set of
 mf.density_fit(auxbasis=mp2.large_auxbasis(mol)), see the module counterpoise.
 mf.MP2() and mf.CCSD() give correlation energies for RHF, UHF and GHF; ccsd_t() of the latter adds
-the perturbative triples.
+the perturbative triples, EOMEE() excited states with EOM-CCSD, with or without spin flip.
 """
 
 from pyscf.london.scf import RHF, UHF, GHF
