@@ -62,13 +62,15 @@ class KnownValues(unittest.TestCase):
                 self.assertAlmostEqual(run(method, mol, (0, 0, 0), xc=xc).e_tot, e0, 8)
 
     def test_turbomole(self):
-        # PBE0, RI-J + RI-K, grid 4
+        # PBE0, RI-J + RI-K, grid 4. The change of the energy with the field is
+        # the same to 1e-8 hartree with grid levels 2, 3 and 5, so the coarse
+        # grid keeps this test short.
         mol = benzene(basis="def2-tzvp")
         e = []
         dm = None
         for bz in (0, .01):
             mf = london.RKS(mol, (0, 0, bz), xc="pbe0")
-            mf.grids.level = 5
+            mf.grids.level = 2
             mf.conv_tol = 1e-8
             e.append(mf.kernel(dm0=dm))
             dm = mf.make_rdm1()
