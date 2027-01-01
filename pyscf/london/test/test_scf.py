@@ -179,8 +179,11 @@ class KnownValues(unittest.TestCase):
         for method in (london.RHF, london.GHF, london.RKS, london.GKS):
             mf = method(mol, (0, 0, .1))
             for name in ("PCM", "ddCOSMO", "SMD", "QMMM", "x2c", "newton", "Gradients",
-                         "Hessian", "MP2", "CCSD", "CASSCF", "stability"):
+                         "Hessian", "CISD", "CASSCF", "stability"):
                 self.assertRaises(NotImplementedError, getattr(mf, name))
+            if isinstance(mf, (london.RKS, london.GKS)):
+                self.assertRaises(NotImplementedError, mf.MP2)
+                self.assertRaises(NotImplementedError, mf.CCSD)
             mf = qmmm.mm_charge(mf, [(0, 0, 5.)], [1.])
             self.assertRaises(NotImplementedError, mf.kernel)
             mf = solvent.PCM(method(mol, (0, 0, .1)))

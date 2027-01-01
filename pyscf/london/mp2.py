@@ -1,0 +1,205 @@
+#!/usr/bin/env python
+# Copyright 2026 The PySCF Developers. All Rights Reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""
+Density-fitted MP2 with London orbitals, energies only
+
+The references are london.RHF, UHF and GHF. Their orbitals are split into
+spaces that the Coulomb operator does not mix: alpha and beta spin for RHF and
+UHF, one space of two-component orbitals for GHF. In every space
+
+    B[P,p,q] = sum_ij C*_ip (P|ij) C_jq,    (pq|rs) = sum_P B[P,p,q] B[P,r,s]
+
+The auxiliary functions are real, therefore B[P,q,p] = B[P,p,q]^* and there is
+no complex conjugation in (pq|rs). The Zeeman energy is contained in the
+orbital energies of UHF and GHF.
+
+The auxiliary basis is that of the SCF calculation unless auxbasis is given.
+Sets for J and K, as the default, are too small for the correlation energy:
+errors of 0.1 to 1.5 millihartree for a carbon atom with a triple-zeta basis.
+A large set for correlation such as "aug-cc-pv5z-ri" has errors of 0.001
+millihartree there. Energy differences are less sensitive.
+"""
+
+import numpy as np
+from pyscf import lib
+from pyscf.lib import logger
+from pyscf.scf import hf, uhf
+from pyscf.dft import rks
+from pyscf.london.df import LondonDF
+
+
+class Space:
+    """Canonical orbitals of one space, occupied ones first
+
+    Attributes:
+        mo_coeff : (nao,nmo), or (2*nao,nmo) for two-component orbitals
+        mo_energy : diagonal of the Fock matrix
+        nocc : number of correlated occupied orbitals
+    """
+    def __init__(self, mo_coeff, mo_energy, nocc):
+        self.mo_coeff = mo_coeff
+        self.mo_energy = mo_energy
+        self.nocc = nocc
+
+    def transform(self, eri, bra, ket):
+        """(P|ij) of the atomic orbitals to B[P,bra,ket]"""
+        nao = eri.shape[1]
+        out = 0
+        for s in range(0, self.mo_coeff.shape[0], nao):
+            c = self.mo_coeff[s:s+nao]
+            out = out + lib.einsum("ip,Pij,jq->Ppq", c[:, bra].conj(), eri, c[:, ket])
+        return out
+
+
+def _nfrozen(mf, frozen, nocc):
+    frozen = 0 if frozen is None else frozen
+    frozen = tuple(frozen) if np.ndim(frozen) else (frozen,) * len(nocc)
+    if len(frozen) != len(nocc) or any(x != int(x) or x < 0 or x > n for x, n in zip(frozen, nocc)):
+        raise ValueError("frozen = %s for %s occupied orbitals" % (frozen, nocc))
+    return [int(x) for x in frozen]
+
+
+def reference_spaces(mf, frozen=None, tol=1e-4):
+    """The spaces of a converged SCF calculation. The Fock matrix is evaluated
+    again: mo_energy may contain a level shift, and the working equations hold
+    only if the matrix is diagonal."""
+    check_method(mf)
+    mf.check_solution()
+    full = 2 if isinstance(mf, hf.RHF) else 1
+    c, occ = np.asarray(mf.mo_coeff), np.asarray(mf.mo_occ)
+    if not np.all((occ == 0) | (occ == full)):
+        raise NotImplementedError("Correlation methods with fractional occupation numbers")
+    dm = mf.make_rdm1()
+    fock = np.asarray(mf.get_hcore()) + np.asarray(mf.get_veff(dm=dm))
+    if isinstance(mf, uhf.UHF):
+        parts = list(zip(c, occ, fock))
+    elif isinstance(mf, hf.RHF):
+        parts = [(c, occ, fock)] * 2
+    else:
+        parts = [(c, occ, fock)]
+    nfrozen = _nfrozen(mf, frozen, [np.count_nonzero(x[1]) for x in parts])
+    spaces = []
+    for (ci, ni, fi), nf in zip(parts, nfrozen):
+        f = ci.conj().T.dot(fi).dot(ci)
+        e = f.diagonal().real
+        off = abs(f - np.diag(f.diagonal())).max(initial=0)
+        if off > tol:
+            raise RuntimeError("The orbitals are not canonical: the largest off-diagonal element "
+                               "of the Fock matrix is %.1e. Converge the SCF calculation more "
+                               "tightly." % off)
+        i, a = np.where(ni > 0)[0], np.where(ni == 0)[0]
+        i, a = i[np.argsort(e[i], kind="stable")][nf:], a[np.argsort(e[a], kind="stable")]
+        idx = np.append(i, a)
+        spaces.append(Space(ci[:, idx], e[idx], len(i)))
+    occupied = np.hstack([s.mo_energy[:s.nocc] for s in spaces])
+    virtual = np.hstack([s.mo_energy[s.nocc:] for s in spaces])
+    if occupied.size and virtual.size:
+        # the spins are conserved for RHF and UHF: gaps within each space
+        gap = min([s.mo_energy[s.nocc:].min() - s.mo_energy[:s.nocc].max() for s in spaces
+                   if 0 < s.nocc < s.mo_energy.size], default=1)
+        if gap < 1e-2:
+            logger.warn(mf, "Gap between occupied and virtual orbitals: %.4f hartree. The "
+                        "perturbation series may not converge for this state.", gap)
+    return spaces
+
+
+def fitting(mf, auxbasis=None):
+    """The density fitting of the SCF calculation, or one with another auxiliary basis"""
+    if auxbasis is None:
+        return mf._sync_df()
+    return LondonDF(mf.mol, mf.B, mf.origin, auxbasis)
+
+
+def mo_factors(with_df, spaces, bra, ket):
+    """B[P,bra,ket] for every space; bra and ket are "o", "v" or "a" (all)"""
+    sl = [{"o": slice(0, s.nocc), "v": slice(s.nocc, None), "a": slice(None)} for s in spaces]
+    out = [[] for s in spaces]
+    for eri in with_df.loop():
+        for k, s in enumerate(spaces):
+            if k and s.mo_coeff is spaces[0].mo_coeff:  # RHF
+                continue
+            out[k].append(s.transform(eri, sl[k][bra], sl[k][ket]))
+    out = [np.concatenate(x) if x else None for x in out]
+    return [out[0] if x is None else x for x in out]
+
+
+def check_method(mf):
+    if isinstance(mf, rks.KohnShamDFT):
+        raise NotImplementedError("Correlation methods with Kohn-Sham orbitals")
+    if not getattr(mf, "london_orbitals", False):
+        raise TypeError("The reference must be a london.RHF, UHF or GHF object")
+
+
+class MP2(lib.StreamObject):
+    """Second-order Moller-Plesset perturbation theory
+
+    Args:
+        mf : converged london.RHF, UHF or GHF object
+        frozen : number of uncorrelated occupied orbitals, the lowest ones, per
+            spin for RHF and UHF (or a pair), two-component orbitals for GHF.
+            Default: all electrons are correlated.
+        auxbasis : auxiliary basis for the correlation energy, see the module mp2.
+            Default: that of the SCF calculation.
+
+    Attributes:
+        e_corr, e_tot : correlation and total energy
+        e_corr_ss, e_corr_os : same-spin and opposite-spin parts (RHF, UHF)
+    """
+    _keys = {"mol", "frozen", "auxbasis", "e_corr", "e_corr_ss", "e_corr_os"}
+
+    def __init__(self, mf, frozen=None, auxbasis=None):
+        check_method(mf)
+        self._scf = mf
+        self.mol = mf.mol
+        self.verbose = mf.verbose
+        self.stdout = mf.stdout
+        self.max_memory = mf.max_memory
+        self.frozen = frozen
+        self.auxbasis = auxbasis
+        self.e_corr = self.e_corr_ss = self.e_corr_os = None
+
+    @property
+    def e_tot(self):
+        return None if self.e_corr is None else self._scf.e_tot + self.e_corr
+
+    def kernel(self):
+        t0 = (logger.process_clock(), logger.perf_counter())
+        self.e_corr = self.e_corr_ss = self.e_corr_os = None
+        mf = self._scf
+        spaces = reference_spaces(mf, self.frozen)
+        bov = mo_factors(fitting(mf, self.auxbasis), spaces, "o", "v")
+        # E = 1/4 sum |<ij||ab>|^2 / (e_i + e_j - e_a - e_b) in spin orbitals
+        same = opposite = 0.
+        for k, sk in enumerate(spaces):
+            for l, sl in enumerate(spaces[:k+1]):
+                ek, el = sk.mo_energy, sl.mo_energy
+                eab = ek[sk.nocc:, None] + el[sl.nocc:]
+                if eab.size == 0:
+                    continue
+                for i in range(sk.nocc):
+                    for j in range(i if k == l else sl.nocc):
+                        v = bov[k][:, i].T.dot(bov[l][:, j])  # (ia|jb)
+                        d = ek[i] + el[j] - eab
+                        if k == l:
+                            same += .5 * (abs(v - v.T)**2 / d).sum()
+                        else:
+                            opposite += (abs(v)**2 / d).sum()
+        self.e_corr = float(same + opposite)
+        if len(spaces) == 2:
+            self.e_corr_ss, self.e_corr_os = float(same), float(opposite)
+        logger.timer(self, "London MP2", *t0)
+        logger.note(self, "E(MP2) = %.15g  E_corr = %.15g", self.e_tot, self.e_corr)
+        return self.e_corr
