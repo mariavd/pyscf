@@ -144,6 +144,12 @@ class Counterpoise(lib.StreamObject):
             to the same state.
         e_tot, e_bind : corrected total energy and interaction energy
         e_bsse : sum of E_F* - E_F, negative
+        min_overlap : kernel() raises an error if a fragment changes its state in the
+            basis of the molecule. This is assumed if the smallest singular value of
+            the overlap between the occupied orbitals in the two basis sets is below
+            min_overlap (default 0.9), or if the energy rises by more than max_rise.
+        max_rise : default 1e-4 hartree. Different auxiliary functions in the two
+            calculations can cause a small rise without a change of state.
 
     The fragments are RHF or RKS if the method of the molecule is and the
     fragment has no unpaired electrons, otherwise UHF or UKS. The
@@ -151,7 +157,9 @@ class Counterpoise(lib.StreamObject):
     the molecule.
     """
     _keys = {"mf", "fragments", "spins", "charges", "own", "full", "converged", "e_tot", "e_bind",
-             "e_bsse"}
+             "e_bsse", "min_overlap", "max_rise"}
+    min_overlap = .9
+    max_rise = 1e-4
 
     def __init__(self, mf, fragments=None, spins=None, charges=None):
         if not isinstance(mf, scf._LondonSCF):
@@ -288,7 +296,30 @@ class Counterpoise(lib.StreamObject):
         if not m.converged:
             raise RuntimeError("SCF not converged for the fragment of the atoms %s in the basis set "
                                "of the molecule" % (electrons[0],))
+        self._check_state(own, m, big, electrons[0])
         return m
+
+    def _check_state(self, own, full, reference, atoms):
+        """Is full still the state of own? reference: orbitals of own in the basis of full"""
+        s = full.get_ovlp()
+        n = s.shape[0]
+        overlap = 1.
+        for a, occ_a, b, occ_b in zip(
+                reference.reshape(-1, n, reference.shape[-1]), np.atleast_2d(own.mo_occ),
+                np.asarray(full.mo_coeff).reshape(-1, n, np.shape(full.mo_coeff)[-1]),
+                np.atleast_2d(full.mo_occ)):
+            if np.any(occ_a > 0):
+                x = lib.dot(a[:, occ_a > 0].conj().T, s).dot(b[:, occ_b > 0])
+                overlap = min(overlap, np.linalg.svd(x, compute_uv=False)[-1])
+        rise = full.e_tot - own.e_tot
+        logger.info(self, "Fragment %s: energy change %.3g in the basis set of the molecule, "
+                    "smallest overlap of the occupied orbitals %.4f", atoms, rise, overlap)
+        if overlap < self.min_overlap or rise > self.max_rise:
+            raise RuntimeError(
+                "The fragment of the atoms %s is in another state in the basis set of the molecule: "
+                "energy change %.3g hartree, smallest overlap of the occupied orbitals %.3f. Select "
+                "another state with own[i].occupy_blocks or use a larger basis set. The limits are "
+                "max_rise and min_overlap." % (atoms, rise, overlap))
 
     def copy(self):
         new = super().copy()

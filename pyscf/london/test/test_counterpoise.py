@@ -118,6 +118,24 @@ class KnownValues(unittest.TestCase):
         self.assertGreater(cp.own[0].e_tot, tight(cp.own[0].copy().aufbau()).kernel() + .05)
         self.assertLess(abs(cp.full[0].e_tot - cp.own[0].e_tot), .02)
 
+    def test_lost_state(self):
+        """Li in a basis set that is too small for the field: with the functions of
+        the other atom it ends up in another state, 0.03 hartree higher"""
+        mol = gto.M(atom="Li 0 0 0; H .5 .4 3", unit="B", basis="6-31g", spin=2, verbose=0)
+        mf = solve(london.UHF(mol, (.3, .2, .9)))
+        cp = mf.counterpoise(spins=(1, 1))
+        self.assertRaisesRegex(RuntimeError, "another state", cp.kernel)
+        self.assertFalse(cp.converged)
+        self.assertIsNone(cp.e_tot)
+        cp.min_overlap = 0  # the energy alone
+        self.assertRaisesRegex(RuntimeError, "another state", cp.kernel)
+        cp.max_rise = .1
+        cp.min_overlap = .9  # the overlap alone
+        self.assertRaisesRegex(RuntimeError, "another state", cp.kernel)
+        cp.min_overlap = .7
+        cp.kernel()
+        self.assertGreater(cp.full[0].e_tot, cp.own[0].e_tot + .02)
+
     def test_dft(self):
         mol = gto.M(atom="He 0 0 0; H .3 .2 1.6", unit="B", basis="6-31g", spin=1, verbose=0)
         mf = london.UKS(mol, (0, .1, .1), "pbe")
