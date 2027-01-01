@@ -127,7 +127,33 @@ def hessian(mf, step=.01, gradient_step=None, return_asymmetry=False):
     difference between H and its transpose before the symmetrisation is
     returned, a measure of the numerical error. gradient_step is the argument
     step of gradient().
+
+    mf can also be an object of pyscf.london.counterpoise, for the Hessian of the
+    corrected energy.
     """
+    from pyscf.london.counterpoise import Counterpoise
+    corrected = isinstance(mf, Counterpoise)
+    if corrected:
+        if not mf.converged:
+            mf.kernel()
+    else:
+        _occupied(mf)
+    # the integrals of the reference geometry are not needed here, and are evaluated
+    # again if they are afterwards
+    (mf.mf if corrected else mf).with_df.reset()
+
+    def forces(coords):
+        if corrected:
+            g = mf.moved(mf.mol.set_geom_(coords, unit="Bohr", inplace=False)).nuc_grad_method()
+            g.verbose, g.step = 0, gradient_step
+            return g.kernel()
+        m, dm = _displaced(mf, coords)
+        m.follow_orbitals(mf.mo_coeff, mf.mo_occ)
+        m.kernel(dm0=dm)
+        if not m.converged:
+            raise RuntimeError("SCF not converged at a displaced geometry")
+        return gradient(m, gradient_step)
+
     x = mf.mol.atom_coords()
     n = len(x)
     h = np.zeros((n, 3, n, 3))
@@ -136,12 +162,7 @@ def hessian(mf, step=.01, gradient_step=None, return_asymmetry=False):
             for sign in (1, -1):
                 d = np.zeros_like(x)
                 d[i, k] = sign * step
-                m, dm = _displaced(mf, x + d)
-                m.follow_orbitals(mf.mo_coeff, mf.mo_occ)
-                m.kernel(dm0=dm)
-                if not m.converged:
-                    raise RuntimeError("SCF not converged with atom %d displaced" % i)
-                h[i, k] += sign * gradient(m, gradient_step) / (2 * step)
+                h[i, k] += sign * forces(x + d) / (2 * step)
     h[-1] = -h[:-1].sum(axis=0)
     h = h.reshape(3*n, 3*n)
     asymmetry = abs(h - h.T).max()

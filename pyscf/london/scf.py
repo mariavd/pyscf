@@ -32,6 +32,7 @@ class _LondonSCF:
         origin : gauge origin; energies do not depend on it
         with_df : density fitting object. J and K are always density fitted;
             with_df.auxbasis selects the auxiliary basis.
+            mp2.large_auxbasis(mol) is recommended for binding energies.
 
     Without further settings the orbitals of lowest energy are occupied in
     every iteration. In a strong field, where states cross, a particular state
@@ -369,6 +370,12 @@ class _LondonSCF:
 
     Gradients = lib.alias(nuc_grad_method, alias_name="Gradients")
 
+    def counterpoise(self, fragments=None, spins=None, charges=None):
+        """Energy and forces with the counterpoise correction, see
+        pyscf.london.counterpoise"""
+        from pyscf.london import counterpoise
+        return counterpoise.Counterpoise(self, fragments, spins, charges)
+
     def _not_available(self, *args, **kwargs):
         raise NotImplementedError("Not available with London orbitals")
 
@@ -425,7 +432,7 @@ class UHF(_LondonSCF, uhf.UHF):
         """hcore -/+ |B|/2 for alpha and beta spin, (2,nao,nao)"""
         mol = self.mol if mol is None else mol
         h = self._hcore_1c(mol)
-        z = .5 * np.linalg.norm(self.B) * int1e.get_ovlp(mol, self.B, self.origin)
+        z = .5 * np.linalg.norm(self.B) * self.get_ovlp(mol)
         return np.array([h - z, h + z])
 
     def energy_elec(self, dm=None, h1e=None, vhf=None):

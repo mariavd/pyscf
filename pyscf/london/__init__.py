@@ -27,6 +27,10 @@ functionals. RHF and RKS have closed shells, UHF and UKS a fixed number of alpha
 follow_orbitals and occupy_blocks select a state other than the lowest one.
 mf.nuc_grad_method() gives analytic nuclear gradients for RHF, UHF and GHF. The module hessian has
 numerical Hessians for all methods and numerical forces for DFT, to tell minima from saddle points.
+mf.counterpoise() gives energies, forces and Hessians without the basis set superposition error.
+The default auxiliary basis is too small for binding energies in strong fields, with errors of up
+to 3 kJ/mol in small hydrogen clusters. For production runs use the larger set of
+mf.density_fit(auxbasis=mp2.large_auxbasis(mol)), see the module counterpoise.
 mf.MP2() and mf.CCSD() give correlation energies for RHF, UHF and GHF; ccsd_t() of the latter adds
 the perturbative triples.
 """
