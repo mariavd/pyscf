@@ -112,7 +112,7 @@ def relax(mf, spaces, dm1, x_occ, x_vir, tol=1e-9, max_cycle=60):
         logger.debug(mf, "Response of the orbitals: residual %.1e", res)
         if res < tol:
             break
-        z += res * lib.krylov(aop, r / res, tol=1e-4, max_cycle=max_cycle)
+        z += res * lib.krylov(aop, r / res, tol=1e-4, max_cycle=max_cycle, verbose=logger.ERROR)
     else:
         raise RuntimeError("The equations for the response of the orbitals have not converged: %.1e. "
                            "Is the SCF solution a minimum?" % res)
