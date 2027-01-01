@@ -134,6 +134,18 @@ class KnownValues(unittest.TestCase):
         ghf = solve(mf.to_ghf(), mf.to_ghf().make_rdm1())
         self.check(excited(coupled_cluster(ghf), 6).e, e[1:7])
 
+    def test_double_excitations(self):
+        """No state is skipped, not even one without single excitations"""
+        mol = molecule("H 0 0 0; H .57 .94 2.27", "6-31g**")
+        for cls in (london.RHF, london.GHF):
+            mycc = coupled_cluster(solve(cls(mol, (.05, -.08, .12))))
+            eom = mycc.EOMEE()
+            e = dense(eom.matvec, eom.vector_size()).real
+            for n in (3, 8, 12):
+                x = excited(mycc, n)
+                self.check(x.e, e[:n])
+            self.assertLess(x.singles.min(), .05)
+
     def test_strong_field_below_reference(self):
         """The reference need not be the ground state: negative excitation energy"""
         mol = molecule("H 0 0 0; H 2 0 .5", "6-31g**")
