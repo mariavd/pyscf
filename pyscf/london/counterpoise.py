@@ -147,7 +147,7 @@ class Counterpoise(lib.StreamObject):
         if fragments is None:
             fragments = [[ia] for ia in real]
         self.fragments = [[int(ia) for ia in f] for f in fragments]
-        if sorted(sum(self.fragments, [])) != real:
+        if sorted(ia for f in self.fragments for ia in f) != real:
             raise ValueError("Each atom with a nuclear charge has to be in one fragment")
         n = len(self.fragments)
         self.charges = [0] * n if charges is None else [int(x) for x in charges]
