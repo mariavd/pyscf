@@ -26,11 +26,21 @@ The auxiliary functions are real, therefore B[P,q,p] = B[P,p,q]^* and there is
 no complex conjugation in (pq|rs). The Zeeman energy is contained in the
 orbital energies of UHF and GHF.
 
-The auxiliary basis is that of the SCF calculation unless auxbasis is given.
-Sets for J and K, as the default, are too small for the correlation energy:
-errors of 0.1 to 1.5 millihartree for a carbon atom with a triple-zeta basis.
-A large set for correlation such as "aug-cc-pv5z-ri" has errors of 0.001
-millihartree there. Energy differences are less sensitive.
+The auxiliary basis is that of the SCF calculation unless auxbasis is given. If
+all electrons are correlated in an uncontracted or core-valence basis set, use
+auxbasis=large_auxbasis(mol). Largest errors of the MP2 and CCSD correlation
+energies of two states of the carbon atom at 0.3 au, in millihartree, in
+uncontracted aug-cc-pVTZ without and with additional d and g functions:
+
+                                  aug-cc-pVTZ     with d and g
+    default, even-tempered        0.00   0.08     0.54   0.37
+    "aug-cc-pv5z-ri"              0.11   0.05     0.11   0.05
+    large_auxbasis(mol)           0.00   0.00     0.00   0.00
+
+The default stops at too low angular momenta, for every ratio of the exponents.
+Sets for valence correlation such as "aug-cc-pv5z-ri" have no tight functions
+for the 1s electrons, which costs millihartrees in core-valence basis sets. They
+are good for a frozen core. Energy differences are less sensitive.
 """
 
 import numpy as np
@@ -126,6 +136,36 @@ def fitting(mf, auxbasis=None):
     if auxbasis is None:
         return mf._sync_df()
     return LondonDF(mf.mol, mf.B, mf.origin, auxbasis)
+
+
+def large_auxbasis(mol, beta=1.8):
+    """Even-tempered auxiliary basis for correlation energies with all electrons
+
+    Args:
+        beta : ratio of successive exponents. A smaller value gives a larger set.
+
+    Returns:
+        basis functions for every element of mol, to be used as auxbasis. They hold
+        the products of all basis functions, up to the sum of the angular momenta.
+    """
+    out = {}
+    for symbol in mol._basis:
+        shells = {}  # angular momentum: smallest and largest exponent
+        for i in range(mol.natm):
+            if mol.atom_symbol(i) == symbol:
+                for b in mol.atom_shell_ids(i):
+                    e = np.append(mol.bas_exp(b), shells.get(mol.bas_angular(b), ()))
+                    shells[mol.bas_angular(b)] = (e.min(), e.max())
+                break
+        out[symbol] = []
+        for l in range(2 * max(shells, default=-1) + 1):
+            pairs = [(a, b) for la, a in shells.items() for lb, b in shells.items()
+                     if abs(la - lb) <= l <= la + lb]
+            low = min(a[0] + b[0] for a, b in pairs)
+            high = max(2 * (a[1] * b[1])**.5 for a, b in pairs)
+            n = int(np.ceil(np.log(high / low) / np.log(beta))) + 1
+            out[symbol] += [[l, [low * beta**k, 1.]] for k in range(max(n, 1))]
+    return out
 
 
 def mo_factors(with_df, spaces, bra, ket):
