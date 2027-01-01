@@ -266,6 +266,8 @@ class _LondonKS:
         return new
 
     to_hf = scf._LondonSCF._not_available
+    # only numerical ones, pyscf.london.hessian.gradient
+    nuc_grad_method = Gradients = scf._LondonSCF._not_available
 
 
 class RKS(_LondonKS, scf.RHF, rks.RKS):

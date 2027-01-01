@@ -25,7 +25,8 @@ LDA, GGA, meta-GGA (with tau - |j_p|^2/(2 rho), as in cTPSS) and global hybrid
 functionals. RHF and RKS have closed shells, UHF and UKS a fixed number of alpha electrons
 (spin against the field) and beta electrons, GHF and GKS a free spin direction.
 follow_orbitals and occupy_blocks select a state other than the lowest one.
-The module hessian has numerical forces and Hessians, to tell minima from saddle points.
+mf.nuc_grad_method() gives analytic nuclear gradients for RHF, UHF and GHF. The module hessian has
+numerical Hessians for all methods and numerical forces for DFT, to tell minima from saddle points.
 mf.MP2() and mf.CCSD() give correlation energies for RHF, UHF and GHF; ccsd_t() of the latter adds
 the perturbative triples.
 """
