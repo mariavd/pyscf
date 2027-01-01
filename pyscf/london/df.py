@@ -65,6 +65,7 @@ class LondonDF(lib.StreamObject):
         self.auxmol = None
         self.blockdim = 240
         self._cderi = None
+        self._metric = None
         self._built_for = None
 
     def _settings(self):
@@ -86,6 +87,7 @@ class LondonDF(lib.StreamObject):
             self.mol = mol
         self.auxmol = None
         self._cderi = None
+        self._metric = None
         return self
 
     def build(self):
@@ -117,7 +119,10 @@ class LondonDF(lib.StreamObject):
             keep = w > self.linear_dep_threshold
             log.debug("London DF: metric eigenvalues %.3g to %.3g, %d of %d left out",
                       w[0], w[-1], w.size - np.count_nonzero(keep), w.size)
-            buf = (v[:, keep] / np.sqrt(w[keep])).T.dot(buf)
+            left_out = v[:, ~keep].T.dot(buf).view(np.complex128)
+            x = (v[:, keep] / np.sqrt(w[keep])).T
+            buf = x.dot(buf)
+            self._metric = (x, w[keep], v[:, ~keep], w[~keep], left_out)
         else:
             try:
                 low = scipy.linalg.cholesky(j2c, lower=True)
@@ -126,6 +131,8 @@ class LondonDF(lib.StreamObject):
                                    "metric_decomposition = 'eig'") from err
             buf = scipy.linalg.solve_triangular(low, buf, lower=True,
                                                 overwrite_b=True, check_finite=False)
+            x = scipy.linalg.solve_triangular(low, np.eye(len(low)), lower=True)
+            self._metric = (x, None, None, None, None)
         self._cderi = np.asarray(buf, order="C").view(np.complex128)
         self._built_for = self._settings()
         log.timer("London cderi", *t1)
@@ -136,6 +143,14 @@ class LondonDF(lib.StreamObject):
         if self._cderi is None or self._built_for != self._settings():
             self.build()
         return self._cderi.shape[0]
+
+    def metric(self):
+        """What the derivatives of the energy need in addition to the integrals:
+        the matrix x in _cderi = x.dot(integrals), and for metric_decomposition
+        = "eig" the eigenvalues kept, the eigenvectors and eigenvalues left
+        out, and the integrals in the eigenvectors left out"""
+        self.get_naoaux()
+        return self._metric
 
     def loop(self, blksize=None):
         """Iterate over blocks (P|ij) of shape (nblk,nao,nao)"""

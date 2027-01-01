@@ -362,11 +362,17 @@ class _LondonSCF:
         from pyscf.london import ccsd
         return ccsd.CCSD(self, frozen, auxbasis)
 
+    def nuc_grad_method(self):
+        """Analytic nuclear gradients, see pyscf.london.grad"""
+        from pyscf.london import grad
+        return grad.Gradients(self)
+
+    Gradients = lib.alias(nuc_grad_method, alias_name="Gradients")
+
     def _not_available(self, *args, **kwargs):
         raise NotImplementedError("Not available with London orbitals")
 
     # These methods would use integrals over field-free orbitals
-    nuc_grad_method = Gradients = _not_available
     analyze = dip_moment = quad_moment = _not_available
     stability = newton = soscf = _not_available
     x2c = x2c1e = sfx2c1e = _not_available

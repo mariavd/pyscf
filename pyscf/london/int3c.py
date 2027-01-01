@@ -42,8 +42,8 @@ def _c2s_tables(mats):
     return np.hstack([m.ravel() for m in mats]), loc
 
 
-def int3c2e(mol, auxmol, B, origin=(0, 0, 0)):
-    """(w_i^* w_j | P) for i >= j, complex array of shape (nao*(nao+1)/2, naux)"""
+def _c_arguments(mol, auxmol, B, origin):
+    """The common arguments of the functions in lib/gto/fill_3c_london.c, as arrays"""
     if auxmol.cart and auxmol._bas[:, gto.ANG_OF].max() > 1:
         raise NotImplementedError("Cartesian auxiliary basis")
     bas = _segmented_bas(mol)
@@ -63,21 +63,65 @@ def int3c2e(mol, auxmol, B, origin=(0, 0, 0)):
                                  auxmol._atm, auxbas, auxmol._env)
     nbas = len(l_ao)
     phase = np.asarray(atom_phases(mol, B, origin)[bas[:nbas, gto.ATOM_OF]], order="C")
+    return (ao_loc, aux_loc, phase, c2s, c2s_loc, c2s_aux, c2s_aux_loc, atm, bas, env)
+
+
+def _ptr(a):
+    return a.ctypes.data_as(ctypes.c_void_p)
+
+
+def int3c2e(mol, auxmol, B, origin=(0, 0, 0)):
+    """(w_i^* w_j | P) for i >= j, complex array of shape (nao*(nao+1)/2, naux)"""
+    args = _c_arguments(mol, auxmol, B, origin)
+    ao_loc, aux_loc = args[:2]
     nao, naux = ao_loc[-1], aux_loc[-1]
     out = np.zeros((nao*(nao+1)//2, naux), dtype=np.complex128)
-
-    def ptr(a):
-        return a.ctypes.data_as(ctypes.c_void_p)
-    libcgto.GTOint3c2e_london(
-        ptr(out), ctypes.c_int(nbas), ctypes.c_int(len(l_aux)), ptr(ao_loc),
-        ptr(aux_loc), ptr(phase), ptr(c2s), ptr(c2s_loc), ptr(c2s_aux),
-        ptr(c2s_aux_loc), ptr(atm), ptr(bas), ptr(env))
+    libcgto.GTOint3c2e_london(_ptr(out), ctypes.c_int(len(ao_loc)-1),
+                              ctypes.c_int(len(aux_loc)-1), *map(_ptr, args))
     return out
 
 
-def get_nuc(mol, B, origin=(0, 0, 0)):
-    """Nuclear attraction <w| -sum_A Z_A/|r - R_A| |w> for point nuclei or, with mol.nucmod,
-    nuclei with a Gaussian charge distribution"""
+def grad_int3c2e(mol, auxmol, B, origin, gamma, max_memory=500):
+    """
+    Derivatives of sum_{i>=j,P} Re[gamma_ijP (w_i^* w_j | P)] with respect to
+    the positions of the atoms.
+
+    gamma(i0, i1) returns gamma for the functions i0 <= i < i1 as a complex
+    array of shape (i1-i0, i1, naux). Elements with j > i are overwritten. max_memory (MB) limits the size of these blocks.
+
+    Returns two arrays, one for the atoms of mol and one for those of auxmol.
+    Derivatives of a London orbital that only change its phase as a whole are
+    left out, see lib/gto/fill_3c_london.c: the results are meaningful for the
+    energy of a converged SCF calculation, not for single integrals.
+    """
+    args = _c_arguments(mol, auxmol, B, origin)
+    ao_loc, aux_loc = args[:2]
+    nbas, naux = len(ao_loc) - 1, aux_loc[-1]
+    B = np.array(B, dtype=float)
+    natm = mol.natm + auxmol.natm
+    grad = np.zeros((natm, 3))
+    ish0 = 0
+    while ish0 < nbas:
+        i0 = ao_loc[ish0]
+        ish1 = ish0 + 1
+        while ish1 < nbas and (ao_loc[ish1+1]-i0) * ao_loc[ish1+1] * naux * 16e-6 < max_memory:
+            ish1 += 1
+        i1 = ao_loc[ish1]
+        g = np.asarray(gamma(i0, i1), dtype=np.complex128, order="C")
+        assert g.shape == (i1-i0, i1, naux)
+        for i in range(i0, i1):
+            g[i-i0, i+1:] = 0
+        libcgto.GTOint3c2e_london_ip1(
+            _ptr(grad), _ptr(g), ctypes.c_int(ish0), ctypes.c_int(ish1),
+            ctypes.c_int(natm), _ptr(B), ctypes.c_int(ish1), ctypes.c_int(nbas),
+            ctypes.c_int(len(aux_loc)-1), *map(_ptr, args))
+        ish0 = ish1
+    return grad[:mol.natm], grad[mol.natm:]
+
+
+def nuclear_charges(mol):
+    """Atoms with a nuclear charge, their charges, and a molecule with a normalised s
+    function at each of them (a point charge or a Gaussian charge distribution)"""
     if mol.has_ecp() or mol._pseudo:
         raise NotImplementedError("ECP with London orbitals")
     charges = mol.atom_charges()
@@ -85,8 +129,14 @@ def get_nuc(mol, B, origin=(0, 0, 0)):
     zeta = np.full(mol.natm, 1e16)
     gauss = mol._atm[:, gto.NUC_MOD_OF] == gto.NUC_GAUSS
     zeta[gauss] = mol._env[mol._atm[gauss, gto.PTR_ZETA]]
-    fakemol = gto.fakemol_for_charges(mol.atom_coords()[idx], zeta[idx])
-    v = -int3c2e(mol, fakemol, B, origin).dot(charges[idx])
+    return np.where(idx)[0], charges[idx], gto.fakemol_for_charges(mol.atom_coords()[idx], zeta[idx])
+
+
+def get_nuc(mol, B, origin=(0, 0, 0)):
+    """Nuclear attraction <w| -sum_A Z_A/|r - R_A| |w> for point nuclei or, with mol.nucmod,
+    nuclei with a Gaussian charge distribution"""
+    _, charges, fakemol = nuclear_charges(mol)
+    v = -int3c2e(mol, fakemol, B, origin).dot(charges)
     nao = mol.nao
     i, j = np.tril_indices(nao)
     out = np.empty((nao, nao), dtype=np.complex128)

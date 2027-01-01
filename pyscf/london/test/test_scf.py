@@ -97,7 +97,7 @@ class KnownValues(unittest.TestCase):
 
     def test_not_implemented(self):
         mf = london.RHF(gto.M(atom="He", verbose=0), [0, 0, .1])
-        for f in (mf.nuc_grad_method, mf.dip_moment, mf.stability):
+        for f in (mf.dip_moment, mf.stability):
             self.assertRaises(NotImplementedError, f)
         h = gto.M(atom="H", spin=1, verbose=0)
         self.assertRaises(ValueError, london.RHF, h, [0, 0, .1])
@@ -178,12 +178,13 @@ class KnownValues(unittest.TestCase):
         mol = gto.M(atom=H2O, unit="B", basis="6-31g", verbose=0)
         for method in (london.RHF, london.GHF, london.RKS, london.GKS):
             mf = method(mol, (0, 0, .1))
-            for name in ("PCM", "ddCOSMO", "SMD", "QMMM", "x2c", "newton", "Gradients",
+            for name in ("PCM", "ddCOSMO", "SMD", "QMMM", "x2c", "newton",
                          "Hessian", "CISD", "CASSCF", "stability"):
                 self.assertRaises(NotImplementedError, getattr(mf, name))
             if isinstance(mf, (london.RKS, london.GKS)):
                 self.assertRaises(NotImplementedError, mf.MP2)
                 self.assertRaises(NotImplementedError, mf.CCSD)
+                self.assertRaises(NotImplementedError, mf.Gradients)
             mf = qmmm.mm_charge(mf, [(0, 0, 5.)], [1.])
             self.assertRaises(NotImplementedError, mf.kernel)
             mf = solvent.PCM(method(mol, (0, 0, .1)))
