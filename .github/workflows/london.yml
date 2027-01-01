@@ -49,11 +49,11 @@ jobs:
         run: |
           ./.github/workflows/ci_linux/deps_apt.sh
           python -m pip install --upgrade pip
-          pip install "numpy!=1.16,!=1.17" "scipy!=1.5" h5py pytest pytest-timeout
+          pip install "numpy!=1.16,!=1.17" "scipy!=1.5" h5py mpmath pytest pytest-timeout pytest-xdist
       - name: Build the PySCF libraries
         run: ./.github/workflows/ci_linux/build_pyscf.sh
       - name: Test pyscf/london
         env:
-          OMP_NUM_THREADS: 4
+          OMP_NUM_THREADS: 1
           PYTHONPATH: ${{ github.workspace }}
-        run: python -m pytest pyscf/london --durations=15 --timeout=3000 -q
+        run: python -m pytest pyscf/london -n 4 --durations=15 --timeout=3000 -q
