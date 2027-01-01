@@ -122,15 +122,22 @@ def _sum_atoms(mol, g):
     return np.array([g[:, p0:p1].sum(axis=1) for _, _, p0, p1 in mol.aoslice_by_atom()])
 
 
-def grad_one_electron(mol, B, origin, dm, dm_ovlp):
+def monomial_overlap(mol, B, origin):
+    """What grad_one_electron needs for the geometry and the field: _Monomials and the
+    overlap matrix of its functions with the phases of the London orbitals"""
+    f = _Monomials(mol)
+    return f, int1e._pair_ovlp(f.mol, int1e.atom_phases(mol, B, origin))
+
+
+def grad_one_electron(mol, B, origin, c, m, overlap=None):
     """
-    Derivatives of Tr(dm h) + Tr(dm_ovlp s) for the kinetic energy and the
-    nuclear attraction h and the overlap matrix s, shape (natm,3). Both
-    matrices have to be Hermitian.
+    Derivatives of Tr(dm h) + Tr(dm_ovlp s), dm = c c^H, dm_ovlp = c m c^H, for the
+    kinetic energy and the nuclear attraction h and the overlap matrix s, shape
+    (natm,3). m has to be Hermitian. overlap is the result of monomial_overlap, for
+    several densities at the same geometry.
     """
     B = np.asarray(B, dtype=float)
-    f = _Monomials(mol)
-    s = int1e._pair_ovlp(f.mol, int1e.atom_phases(mol, B, origin))
+    f, s = monomial_overlap(mol, B, origin) if overlap is None else overlap
 
     def momentum(c):
         # (p + A) c exp(-i A_mu.r) = exp(-i A_mu.r) (p + 1/2 B x (r - R_mu)) c
@@ -143,25 +150,26 @@ def grad_one_electron(mol, B, origin, dm, dm_ovlp):
         y, z = (x+1) % 3, (x+2) % 3
         dchi.append(-f.d[x].dot(f.chi) - .5j * (B[z] * f.r[y].dot(f.chi) - B[y] * f.r[z].dot(f.chi)))
 
-    def add(left, right, dens):
-        # sum_j (s right dens)_mj conj(left_mj) is the trace for each orbital j
-        x = s.dot(right.dot(dens))
+    def add(left, right, cm):
+        # the trace of left^H s right (c cm^H), for each orbital on the left
+        x = s.dot(right.dot(c))
         for i in range(3):
-            g[i] += 2 * np.asarray(left[i].conj().multiply(x).sum(axis=0)).ravel().real
+            g[i] += 2 * np.einsum("ja,ja->j", left[i].conj().T.dot(x), cm.conj()).real
 
     g = np.zeros((3, mol.nao))
-    add(dchi, f.chi, dm_ovlp)
-    pd = [momentum(c) for c in dchi]
+    add(dchi, f.chi, c.dot(m))
+    pd = [momentum(x) for x in dchi]
     for y, p in enumerate(momentum(f.chi)):
-        add([c[y] for c in pd], p, dm * .5)
+        add([x[y] for x in pd], p, c * .5)
     g = _sum_atoms(mol, g)
 
     # each nucleus is an s function with a fixed charge
     atoms, charges, fakemol = int3c.nuclear_charges(mol)
-    fac = 2 - np.eye(mol.nao)
+    weight = -2 * c.conj().dot(c.T)
+    weight[np.diag_indices_from(weight)] *= .5
 
     def gamma(i0, i1):
-        return (dm.T * fac)[i0:i1, :i1, None] * -charges
+        return weight[i0:i1, :i1, None] * charges
     ao, nuc = int3c.grad_int3c2e(mol, fakemol, B, origin, gamma)
     g += ao
     g[atoms] += nuc
@@ -269,6 +277,9 @@ class Gradients(rhf_grad.GradientsBase):
     a new orthonormalisation. To stay in the same electronic state where states
     cross, use mf.follow_orbitals() or mf.occupy_blocks() before.
     """
+    # monomial_overlap for this geometry and field, if it is known already
+    _overlap = None
+
     def __init__(self, mf):
         if not isinstance(mf, _LondonSCF):
             raise TypeError("An SCF object of pyscf.london is required")
@@ -296,26 +307,29 @@ class Gradients(rhf_grad.GradientsBase):
         c = [x[:, n > 0] * full**.5 for x, n in zip(c.reshape((-1,) + c.shape[-2:]), occ)]
         e = [x[n > 0] for x, n in zip(e, occ)]
 
-        # electron density, minus the energy-weighted density and the spin Zeeman energy
-        dm = [x.dot(x.conj().T) for x in c]
-        dme = -sum((x * ei).dot(x.conj().T) for x, ei in zip(c, e))
+        # orbs orbs^H is the electron density, orbs m orbs^H minus the energy-weighted
+        # density plus the density of the spin Zeeman energy
+        m = np.diag(-np.hstack(e))
         if isinstance(mf, ghf.GHF):
             orbitals = [(c[0][:nao], c[0][nao:])]
-            (aa, ab), (ba, bb) = [[dm[0][i:i+nao, j:j+nao] for j in (0, nao)] for i in (0, nao)]
+            orbs = np.hstack(orbitals[0])
             bx, by, bz = mf.B * .5
-            zeeman = bz * (aa - bb) + (bx - 1j*by) * ba + (bx + 1j*by) * ab
-            dme = dme[:nao, :nao] + dme[nao:, nao:] + zeeman
-            dm = aa + bb
-        elif isinstance(mf, uhf.UHF):
-            orbitals = [(x,) for x in c]
-            dme = dme - .5 * np.linalg.norm(mf.B) * (dm[0] - dm[1])
-            dm = dm[0] + dm[1]
+            # M_st goes with c_s c_t^H, which is the block (s,t) of the density matrix
+            m = np.kron(np.eye(2), m) + np.kron([[bz, bx + 1j*by], [bx - 1j*by, -bz]],
+                                                np.eye(len(m)))
         else:
-            orbitals = [(c[0],)]
-            dm = dm[0]
-        de = grad_one_electron(mol, mf.B, mf.origin, dm, dme)
+            orbitals = [(x,) for x in c]
+            orbs = np.hstack(c)
+            if isinstance(mf, uhf.UHF):
+                z = .5 * np.linalg.norm(mf.B)
+                m = m + np.diag(np.repeat([-z, z], [x.shape[1] for x in c]))
+        de = grad_one_electron(mol, mf.B, mf.origin, orbs, m, self._overlap)
         t1 = log.timer("one-electron gradient", *t0)
+        if mol.nelectron <= 1:
+            # Coulomb and exchange terms of a single electron cancel
+            return de if atmlst is None else de[list(atmlst)]
         max_memory = min(500, max(100, (self.max_memory - lib.current_memory()[0]) * .4))
+        dm = orbs.dot(orbs.conj().T)
         de += grad_two_electron(mf._sync_df(), dm, orbitals, 1. / full, max_memory)
         log.timer("two-electron gradient", *t1)
         return de if atmlst is None else de[list(atmlst)]
