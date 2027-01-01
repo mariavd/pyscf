@@ -98,6 +98,28 @@ class KnownValues(unittest.TestCase):
             self.assertGreater(res["turning"][0], .99)
             self.assertLess(res["turning"][-1], 1e-6)
 
+    def test_ghost_atoms(self):
+        """A point without basis functions, as for NICS, does not change the modes;
+        ghost atoms with basis functions are refused"""
+        atom = [("H", (0, 0, 0)), ("H", (0, 0, 1.4))]
+        ref = gto.M(atom=atom, unit="B", basis="sto-3g", verbose=0)
+        mf = solve(london.RHF(ref, (0, .1, .2)))
+        res0 = hessian.analyse(ref, hessian.hessian(mf), mf.B, hessian.gradient(mf))
+        for position in (0, 2):  # also where the last atom is a real one
+            atoms = list(atom)
+            atoms.insert(position, ("X", (.3, 1., .7)))
+            mol = gto.M(atom=atoms, unit="B", basis={"H": "sto-3g"}, verbose=0)
+            mf = solve(london.RHF(mol, (0, .1, .2)))
+            h = hessian.hessian(mf)
+            res = hessian.analyse(mol, h, mf.B, hessian.gradient(mf))
+            self.assertLess(abs(h[position]).max(), 1e-7)
+            self.assertLess(abs(res["wavenumber"] - res0["wavenumber"]).max(), 1e-2)
+            self.assertLess(abs(res["curvature"] - res0["curvature"]).max(), 1e-7)
+            self.assertEqual(res["modes"].shape, (len(res0["curvature"]), 3, 3))
+            self.assertEqual(abs(res["modes"][:, position]).max(), 0)
+        mol = gto.M(atom=atom + [("X-H", (0, 0, 3.))], unit="B", basis="sto-3g", verbose=0)
+        self.assertRaises(ValueError, hessian.analyse, mol, np.zeros((3, 3, 3, 3)), (0, 0, .1))
+
     def test_refused(self):
         mol = gto.M(atom="H 0 0 0; H 0 0 1.4", unit="B", basis="sto-3g", verbose=0)
         self.assertRaises(TypeError, hessian.gradient, scf.RHF(mol).run())
