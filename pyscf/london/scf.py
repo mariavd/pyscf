@@ -32,6 +32,7 @@ class _LondonSCF:
         origin : gauge origin; energies do not depend on it
         with_df : density fitting object. J and K are always density fitted;
             with_df.auxbasis selects the auxiliary basis.
+            mp2.large_auxbasis(mol) is recommended for binding energies.
 
     Without further settings the orbitals of lowest energy are occupied in
     every iteration. In a strong field, where states cross, a particular state
