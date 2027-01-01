@@ -243,6 +243,33 @@ class KnownValues(unittest.TestCase):
         self.assertTrue(numpy.allclose(vj0, vj1))
         self.assertTrue(numpy.allclose(vk0, vk1))
 
+    def test_gaunt_breit_screening(self):
+        # Density matrices with a single element. The screening has to look at
+        # the block of the density matrix that each contraction needs.
+        mol = gto.M(atom='O 0 0 0; H 0 -.757 .587; O 0 0 6.; H 0 .757 6.587',
+                    basis='uncsto3g', verbose=0)
+        n2c = mol.nao_2c()
+        i, j = 1, mol.ao_loc_2c()[mol.aoslice_by_atom()[1,0]]
+        elements = {'LL': (i, j), 'SS': (n2c+i, n2c+j),
+                    'LS': (i, n2c+j), 'SL': (n2c+i, j)}
+        for with_breit in (False, True):
+            mf = mol.DHF().set(with_gaunt=True, with_breit=with_breit)
+            opt = mf.init_direct_scf()[3:]
+            for hermi in (0, 1):
+                dms = numpy.zeros((5, n2c*2, n2c*2), dtype=numpy.complex128)
+                for dm, ij in zip(dms[1:], elements.values()):
+                    dm[ij] = 1
+                if hermi:
+                    dms = dms + dms.conj().transpose(0,2,1)
+                ref = scf.dhf._call_veff_gaunt_breit(mol, dms, hermi, None, with_breit)
+                for n, dm in enumerate(dms):
+                    vj, vk = scf.dhf._call_veff_gaunt_breit(mol, dm, hermi, opt, with_breit)
+                    self.assertAlmostEqual(abs(vj - ref[0][n]).max(), 0, 11)
+                    self.assertAlmostEqual(abs(vk - ref[1][n]).max(), 0, 11)
+                vj, vk = scf.dhf._call_veff_gaunt_breit(mol, dms, hermi, opt, with_breit)
+                self.assertAlmostEqual(abs(vj - ref[0]).max(), 0, 11)
+                self.assertAlmostEqual(abs(vk - ref[1]).max(), 0, 11)
+
     def test_gaunt(self):
         erig = _fill_gaunt(h4, h4.intor('int2e_ssp1ssp2_spinor'))
 

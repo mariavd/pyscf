@@ -18,6 +18,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <math.h>
 #include <complex.h>
 #include <assert.h>
@@ -34,7 +35,8 @@
 
 #define GAUNT_LL 0
 #define GAUNT_SS 1
-#define GAUNT_LS 2 // in gaunt_lssl screening, put order to ll, ss, ls
+#define GAUNT_LS 2
+#define GAUNT_SL 3 // in gaunt_lssl screening, put order to ll, ss, ls, sl
 
 int int2e_spinor();
 int int2e_spsp1spsp2_spinor();
@@ -197,12 +199,14 @@ int CVHFrkb_gaunt_lssl_prescreen(int *shls, CVHFOpt *opt,
         double *dmll = opt->dm_cond + n*n*GAUNT_LL;
         double *dmss = opt->dm_cond + n*n*GAUNT_SS;
         double *dmls = opt->dm_cond + n*n*GAUNT_LS;
+        double *dmsl = opt->dm_cond + n*n*GAUNT_SL;
         double qijkl = opt->q_cond[i*n+j] * opt->q_cond[k*n+l];
         double dmin = opt->direct_scf_cutoff / qijkl;
         return qijkl > opt->direct_scf_cutoff
-            &&((dmll[j*n+k] > dmin) // dmss_ji
-            || (dmss[l*n+i] > dmin) // dmll_lk
-            || (dmls[l*n+k] > dmin)); // dmls_lk
+            &&((dmss[j*n+k] > dmin)
+            || (dmll[l*n+i] > dmin)
+            || (dmls[l*n+k] > dmin)
+            || (dmsl[j*n+i] > dmin));
 }
 
 
@@ -452,22 +456,24 @@ void CVHFrkbssll_dm_cond(double *dm_cond, double complex *dm, int nset, int *ao_
 
 // the current order of dmscond (dmls, dmll, dmss) is consistent to the
 // second contraction in function _call_veff_gaunt_breit in dhf.py
+// The maxima over all density matrices for LL, SS, LS, SL, in blocks of
+// nbas*nbas as read by CVHFrkb_gaunt_lssl_prescreen. The order of dm is
+// consistent to the function _call_veff_gaunt_breit in dhf.py
 void CVHFrkb_gaunt_lssl_dm_cond(double *dm_cond, double complex *dm, int nset, int *ao_loc,
                          int *atm, int natm, int *bas, int nbas, double *env)
 {
-        nset = nset / 3;
-        int n2c = CINTtot_cgto_spinor(bas, nbas);
-        size_t nbas2 = nbas * nbas;
-        double *dmcondll = dm_cond + (1+nset)*nbas2*GAUNT_LL;
-        double *dmcondss = dm_cond + (1+nset)*nbas2*GAUNT_SS;
-        double *dmcondls = dm_cond + (1+nset)*nbas2*GAUNT_LS;
-        double complex *dmll = dm + n2c*n2c*GAUNT_LL*nset;
-        double complex *dmss = dm + n2c*n2c*GAUNT_SS*nset;
-        double complex *dmls = dm + n2c*n2c*GAUNT_LS*nset;
-
-        CVHFrkb_dm_cond(dmcondll, dmll, nset, ao_loc, atm, natm, bas, nbas, env);
-        CVHFrkb_dm_cond(dmcondss, dmss, nset, ao_loc, atm, natm, bas, nbas, env);
-        CVHFrkb_dm_cond(dmcondls, dmls, nset, ao_loc, atm, natm, bas, nbas, env);
+        nset = nset / 4;
+        size_t n2c = CINTtot_cgto_spinor(bas, nbas);
+        size_t nbas2 = (size_t)nbas * nbas;
+        // the maximum followed by the individual matrices, which are not used
+        double *buf = malloc(sizeof(double) * nbas2 * (1+nset));
+        int n;
+        for (n = GAUNT_LL; n <= GAUNT_SL; n++) {
+                CVHFrkb_dm_cond(buf, dm + n2c*n2c*nset*n, nset, ao_loc,
+                                atm, natm, bas, nbas, env);
+                memcpy(dm_cond + nbas2*n, buf, sizeof(double) * nbas2);
+        }
+        free(buf);
 }
 
 // the current order of dmscond (dmll, dmss, dmsl) is consistent to the

@@ -701,7 +701,6 @@ employing the updated GWH rule from doi:10.1021/ja00480a005.''')
         opt_gaunt_lsls = None
         opt_gaunt_lssl = None
 
-        #TODO: prescreen for gaunt
         if self.with_gaunt:
             if self.with_breit:
                 # integral function int2e_breit_ssp1ssp2_spinor evaluates
@@ -718,7 +717,7 @@ employing the updated GWH rule from doi:10.1021/ja00480a005.''')
 
             opt_gaunt_lssl = _VHFOpt(mol, intor_prefix + 'ssp1sps2_spinor',
                                  'CVHFrkb_gaunt_lssl_prescreen', 'CVHFrkb_asym_q_cond',
-                                 'CVHFrkb_dm_cond',
+                                 'CVHFrkb_gaunt_lssl_dm_cond',
                                  direct_scf_tol=self.direct_scf_tol/c1**2)
 
             logger.timer(self, 'init_direct_scf_gaunt_breit', *cpu0)
@@ -1098,7 +1097,7 @@ def _call_veff_gaunt_breit(mol, dm, hermi=1, mf_opt=None, with_breit=False):
         dmsl = dm[n2c:,:n2c].copy()
         dmll = dm[:n2c,:n2c].copy()
         dmss = dm[n2c:,n2c:].copy()
-        dms = [dmsl, dmls, dmll, dmss]
+        dmll, dmss, dmls, dmsl = [dmll], [dmss], [dmls], [dmsl]
     else:
         n_dm = len(dm)
         n2c = dm[0].shape[0] // 2
@@ -1106,28 +1105,30 @@ def _call_veff_gaunt_breit(mol, dm, hermi=1, mf_opt=None, with_breit=False):
         dmls = [dmi[:n2c,n2c:].copy() for dmi in dm]
         dmsl = [dmi[n2c:,:n2c].copy() for dmi in dm]
         dmss = [dmi[n2c:,n2c:].copy() for dmi in dm]
-        dms = dmsl + dmls + dmll + dmss
     vj = numpy.zeros((n_dm,n2c*2,n2c*2), dtype=numpy.complex128)
     vk = numpy.zeros((n_dm,n2c*2,n2c*2), dtype=numpy.complex128)
 
     if hermi != 0:
         jks = ('lk->s1ij', 'jk->s1il')
         vj_ls, vk_ls = _vhf.rdirect_mapdm(
-            intor_prefix+'ssp1ssp2_spinor', 's1', jks, dms[:n_dm], 1,
+            intor_prefix+'ssp1ssp2_spinor', 's1', jks, dmsl, 1,
             mol._atm, mol._bas, mol._env, opt_gaunt_lsls)
         vj[:,:n2c,n2c:] = vj_ls
         vk[:,:n2c,n2c:] = vk_ls
         t0 = log.timer_debug1('LSLS contribution', *t0)
 
-        jks = (('lk->s1ij',) * n_dm +
-               ('li->s1kj',) * n_dm +
-               ('jk->s1il',) * n_dm)
+        # The order LL, SS, LS, SL is required by CVHFrkb_gaunt_lssl_dm_cond.
+        # The SL block is not contracted here. Zeros keep it out of the screening.
+        jks = (('li->s1kj',) * n_dm +
+               ('jk->s1il',) * n_dm +
+               ('lk->s1ij',) * n_dm)
+        dms = dmll + dmss + dmls + [numpy.zeros_like(x) for x in dmsl]
         vx = _vhf.rdirect_bindm(
-            intor_prefix+'ssp1sps2_spinor', 's1', jks, dms[n_dm:], 1,
+            intor_prefix+'ssp1sps2_spinor', 's1', jks, dms, 1,
             mol._atm, mol._bas, mol._env, opt_gaunt_lssl)
-        vj[:,:n2c,n2c:]+= vx[      :n_dm  ,:,:]
-        vk[:,n2c:,n2c:] = vx[n_dm  :n_dm*2,:,:]
-        vk[:,:n2c,:n2c] = vx[n_dm*2:      ,:,:]
+        vk[:,n2c:,n2c:] = vx[      :n_dm  ,:,:]
+        vk[:,:n2c,:n2c] = vx[n_dm  :n_dm*2,:,:]
+        vj[:,:n2c,n2c:]+= vx[n_dm*2:      ,:,:]
         t0 = log.timer_debug1('LSSL contribution', *t0)
 
         if hermi == 1:
@@ -1140,7 +1141,7 @@ def _call_veff_gaunt_breit(mol, dm, hermi=1, mf_opt=None, with_breit=False):
         jks = ('lk->s1ij', 'jk->s1il')
         subj, subk = _vhf.rdirect_mapdm(
             intor_prefix+'ssp1ssp2_spinor', 's1', jks,
-            (dms[:n_dm] + [x.conj().T for x in dms[n_dm:n_dm*2]]), 1,
+            (dmsl + [x.conj().T for x in dmls]), 1,
             mol._atm, mol._bas, mol._env, opt_gaunt_lsls)
         vj[:,:n2c,n2c:] = subj[      :n_dm  ,:,:]
         vj[:,n2c:,:n2c] = subj[n_dm  :n_dm*2,:,:].conj().transpose(0,2,1)
@@ -1148,17 +1149,18 @@ def _call_veff_gaunt_breit(mol, dm, hermi=1, mf_opt=None, with_breit=False):
         vk[:,n2c:,:n2c] = subk[n_dm  :n_dm*2,:,:].conj().transpose(0,2,1)
         t0 = log.timer_debug1('LSLS contribution', *t0)
 
-        jks = (('ji->s1kl',) * n_dm +
+        jks = (('li->s1kj',) * n_dm +
+               ('jk->s1il',) * n_dm +
                ('lk->s1ij',) * n_dm +
-               ('li->s1kj',) * n_dm +
-               ('jk->s1il',) * n_dm)
+               ('ji->s1kl',) * n_dm)
+        dms = dmll + dmss + dmls + dmsl
         vx = _vhf.rdirect_bindm(
             intor_prefix+'ssp1sps2_spinor', 's1', jks, dms, 1,
             mol._atm, mol._bas, mol._env, opt_gaunt_lssl)
-        vj[:,n2c:,:n2c]+= vx[      :n_dm  ,:,:]
-        vj[:,:n2c,n2c:]+= vx[n_dm  :n_dm*2,:,:]
-        vk[:,n2c:,n2c:] = vx[n_dm*2:n_dm*3,:,:]
-        vk[:,:n2c,:n2c] = vx[n_dm*3:n_dm*4,:,:]
+        vk[:,n2c:,n2c:] = vx[      :n_dm  ,:,:]
+        vk[:,:n2c,:n2c] = vx[n_dm  :n_dm*2,:,:]
+        vj[:,:n2c,n2c:]+= vx[n_dm*2:n_dm*3,:,:]
+        vj[:,n2c:,:n2c]+= vx[n_dm*3:      ,:,:]
         t0 = log.timer_debug1('LSSL contribution', *t0)
 
     vj = vj.reshape(dm.shape)
