@@ -139,6 +139,9 @@ class Counterpoise(lib.StreamObject):
         own : SCF objects of the fragments in their own basis sets. The state of a
             fragment can be selected here before kernel(), for example
             cp.own[0].occupy_blocks({...}).
+            Without a selection the SCF of an atom can end in an excited state, mostly
+            in a field along none of the axes. Check own[i].e_tot: the energy of an
+            atom does not depend on the direction of the field.
         full : the fragments in the basis of the molecule. They are made by kernel()
             and follow the occupied orbitals of own, so that both energies belong
             to the same state.
