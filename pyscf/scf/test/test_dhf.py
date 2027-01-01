@@ -208,6 +208,39 @@ class KnownValues(unittest.TestCase):
         self.assertAlmostEqual(abs(vj0 - vj).max(), 0, 12)
         self.assertAlmostEqual(abs(vk0 - vk).max(), 0, 12)
 
+    def test_ssll_screening(self):
+        # The screening of (SS|LL) has to look at every block of every density
+        # matrix. Most matrices here have one block only.
+        n2c = h4.nao_2c()
+        n4c = n2c * 2
+        c1 = .5 / lib.param.LIGHT_SPEED
+        eri0 = numpy.zeros((n4c,n4c,n4c,n4c), dtype=numpy.complex128)
+        eri0[:n2c,:n2c,:n2c,:n2c] = h4.intor('int2e_spinor')
+        eri0[n2c:,n2c:,:n2c,:n2c] = h4.intor('int2e_spsp1_spinor') * c1**2
+        eri0[:n2c,:n2c,n2c:,n2c:] = eri0[n2c:,n2c:,:n2c,:n2c].transpose(2,3,0,1)
+        opt = h4.DHF().init_direct_scf()[:3]
+
+        numpy.random.seed(2)
+        full = numpy.random.random((4,n4c,n4c))+numpy.random.random((4,n4c,n4c))*1j
+        ll, ss, sl, ls = numpy.zeros_like(full)
+        ll[:n2c,:n2c] = full[0,:n2c,:n2c]
+        ss[n2c:,n2c:] = full[1,n2c:,n2c:]
+        sl[n2c:,:n2c] = full[2,n2c:,:n2c]
+        ls[:n2c,n2c:] = full[3,:n2c,n2c:]
+        zero = numpy.zeros_like(ll)
+        for hermi, dms in ((0, [sl]), (0, [ls]), (0, [ss]), (0, [ll]),
+                           (0, [zero, sl]), (0, [zero, ls]), (0, [ll, ss, sl, ls]),
+                           (1, [sl]), (1, [ss]), (1, [ll]), (1, [zero, zero, sl]),
+                           (1, [ll, zero, sl, ss])):
+            dm = numpy.array(dms)
+            if hermi:
+                dm = dm + dm.transpose(0,2,1).conj()
+            vj0 = numpy.einsum('ijkl,xlk->xij', eri0, dm)
+            vk0 = numpy.einsum('ijkl,xjk->xil', eri0, dm)
+            vj, vk = scf.dhf.get_jk_coulomb(h4, dm, hermi, 'SSLL', *opt)
+            self.assertAlmostEqual(abs(vj0 - vj).max(), 0, 10)
+            self.assertAlmostEqual(abs(vk0 - vk).max(), 0, 10)
+
     def test_get_jk_with_gaunt_breit_high_cost(self):
         n2c = h4.nao_2c()
         n4c = n2c * 2

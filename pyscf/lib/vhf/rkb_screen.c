@@ -18,6 +18,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <math.h>
 #include <complex.h>
 #include <assert.h>
@@ -122,8 +123,10 @@ int CVHFrkbssll_prescreen(int *shls, CVHFOpt *opt,
             || (dmsl[i*n+l] > dmin));
 }
 
-// be careful with the order in dms_cond, the current order (dmll, dmss, dmsl)
-// is consistent to the function _call_veff_ssll in dhf.py
+// The density blocks follow the order of the matrices in the function
+// _call_veff_ssll in dhf.py: n_dm is 3*nset (dmll, dmss, dmsl) for hermitian
+// matrices or 4*nset (dmll, dmss, dmsl, dmls) otherwise. See also
+// CVHFrkbssll_dm_cond for the layout of dm_cond.
 int CVHFrkbssll_vkscreen(int *shls, CVHFOpt *opt,
                          double **dms_cond, int n_dm, double *dm_atleast,
                          int *atm, int *bas, double *env)
@@ -136,15 +139,9 @@ int CVHFrkbssll_vkscreen(int *shls, CVHFOpt *opt,
         int nbas2 = nbas * nbas;
         int idm;
         double qijkl = opt->q_cond[nbas2*SS+i*nbas+j] * opt->q_cond[k*nbas+l];
-        double *dm_cond = opt->dm_cond;
-        int nset = (n_dm+2) / 3;
-        double *dmscondll = dm_cond + (1+nset)*nbas2*LL + nbas2;
-        double *dmscondss = dm_cond + (1+nset)*nbas2*SS + nbas2;
-        double *dmscondsl = dm_cond + (1+nset)*nbas2*SL + nbas2;
-        for (idm = 0; idm < nset; idm++) {
-                dms_cond[nset*0+idm] = dmscondll + idm*nbas2;
-                dms_cond[nset*1+idm] = dmscondss + idm*nbas2;
-                dms_cond[nset*2+idm] = dmscondsl + idm*nbas2;
+        double *dmscond = opt->dm_cond + (size_t)nbas2 * 4;
+        for (idm = 0; idm < n_dm; idm++) {
+                dms_cond[idm] = dmscond + (size_t)nbas2 * idm;
         }
         *dm_atleast = opt->direct_scf_cutoff / qijkl;
         return 1;
@@ -410,36 +407,37 @@ void CVHFrkbssss_direct_scf_dm(CVHFOpt *opt, double complex *dm, int nset,
         CVHFrkb_dm_cond(opt->dm_cond, dm, nset, ao_loc, atm, natm, bas, nbas, env);
 }
 
-// the current order of dmscond (dmll, dmss, dmsl) is consistent to the
-// function _call_veff_ssll in dhf.py
+// Layout of dm_cond, in blocks of nbas*nbas: the maxima over all density
+// matrices for LL, SS, SL, LS (read by CVHFrkbssll_prescreen), then the nset
+// individual matrices of LL, SS, SL and LS (read by CVHFrkbssll_vkscreen).
+// The order is consistent to the function _call_veff_ssll in dhf.py
 void CVHFrkbssll_dm_cond(double *dm_cond, double complex *dm, int nset, int *ao_loc,
                          int *atm, int natm, int *bas, int nbas, double *env)
 {
         nset = nset / 4;
-        int n2c = CINTtot_cgto_spinor(bas, nbas);
-        size_t nbas2 = nbas * nbas;
-        double *dmcondll = dm_cond + (1+nset)*nbas2*LL;
-        double *dmcondss = dm_cond + (1+nset)*nbas2*SS;
-        double *dmcondsl = dm_cond + (1+nset)*nbas2*SL;
-        double *dmcondls = dm_cond + (1+nset)*nbas2*LS;
-        double *dmscondls = dmcondls + nbas2;
-        double *dmscondsl = dmcondsl + nbas2;
-        double complex *dmll = dm + n2c*n2c*LL*nset;
-        double complex *dmss = dm + n2c*n2c*SS*nset;
-        double complex *dmsl = dm + n2c*n2c*SL*nset;
-        double complex *dmls = dm + n2c*n2c*LS*nset;
-
-        CVHFrkb_dm_cond(dmcondll, dmll, nset, ao_loc, atm, natm, bas, nbas, env);
-        CVHFrkb_dm_cond(dmcondss, dmss, nset, ao_loc, atm, natm, bas, nbas, env);
-        CVHFrkb_dm_cond(dmcondsl, dmsl, nset, ao_loc, atm, natm, bas, nbas, env);
-        CVHFrkb_dm_cond(dmcondls, dmls, nset, ao_loc, atm, natm, bas, nbas, env);
+        size_t n2c = CINTtot_cgto_spinor(bas, nbas);
+        size_t nbas2 = (size_t)nbas * nbas;
+        double *dmscond = dm_cond + nbas2 * 4;
+        double *buf = malloc(sizeof(double) * nbas2 * (1+nset));
+        int i, j, n;
+        for (n = LL; n <= LS; n++) {
+                // the maximum followed by the individual matrices
+                CVHFrkb_dm_cond(buf, dm + n2c*n2c*nset*n, nset, ao_loc,
+                                atm, natm, bas, nbas, env);
+                memcpy(dm_cond + nbas2*n, buf, sizeof(double) * nbas2);
+                memcpy(dmscond + nbas2*nset*n, buf + nbas2, sizeof(double) * nbas2*nset);
+        }
+        free(buf);
 
         // aggregate dmcondls to dmcondsl
-        int i, j, n;
+        double *dmcondsl = dm_cond + nbas2*SL;
+        double *dmcondls = dm_cond + nbas2*LS;
         for (i = 0; i < nbas; i++) {
         for (j = 0; j < nbas; j++) {
                 dmcondsl[i*nbas+j] = MAX(dmcondsl[i*nbas+j], dmcondls[j*nbas+i]);
         } }
+        double *dmscondsl = dmscond + nbas2*nset*SL;
+        double *dmscondls = dmscond + nbas2*nset*LS;
         for (n = 0; n < nset; n++) {
                 for (i = 0; i < nbas; i++) {
                 for (j = 0; j < nbas; j++) {
@@ -484,14 +482,10 @@ void CVHFrkbssll_direct_scf_dm(CVHFOpt *opt, double complex *dm, int nset,
                         "required to set rkb prescreening\n");
                 exit(1);
         }
-        nset = nset / 4;
+        // nset counts the LL, SS, SL and LS blocks, as in CVHFrkbssll_dm_cond
         size_t nbas2 = (size_t)nbas * nbas;
-        opt->dm_cond = (double *)malloc(sizeof(double)*nbas2*4*(1+nset));
-        // CVHFrkbssll_dm_cond only writes the LL/SS/SL diagonal blocks for
-        // jsh<=ish; the strict upper triangle of the master slots would
-        // otherwise be read uninitialised by CVHFrkbssll_prescreen. Match
-        // the NPdset0() that the sibling CVHFrkbllll_direct_scf_dm uses.
-        NPdset0(opt->dm_cond, nbas2*4*(1+nset));
+        opt->dm_cond = (double *)malloc(sizeof(double)*nbas2*(4+nset));
+        NPdset0(opt->dm_cond, nbas2*(4+nset));
         CVHFrkbssll_dm_cond(opt->dm_cond, dm, nset, ao_loc,
                             atm, natm, bas, nbas, env);
 }
