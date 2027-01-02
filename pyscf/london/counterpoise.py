@@ -136,6 +136,10 @@ def lower_atom(mf, tol=1e-6):
     an SCF calculation for each. This is repeated from the lowest state until the
     energy does not fall by more than tol. The spin is not changed. Returns mf if
     no lower state is found.
+
+    Only states whose orbitals have a definite m are found, by single moves. A solution
+    that mixes different m can be lower still, e.g. by 0.008 hartree for C with two
+    unpaired electrons at 0.7 au in uncontracted aug-cc-pVDZ.
     """
     basis = symm.block_basis(mf.mol, mf.B, mf.origin)
     keys = list(basis)
@@ -193,7 +197,8 @@ class Counterpoise(lib.StreamObject):
             cp.own[0].occupy_blocks({...}).
             Near a field where states cross, the SCF of an atom can end in an excited
             state. Without a selection, kernel() therefore looks for a lower state of each
-            atom (see lower_atom) and warns if it has changed to one. To keep
+            atom among those with a definite angular momentum along the field (see
+            lower_atom) and warns if it has changed to one (not with verbose=0). To keep
             another state use cp.own[0].occupy_blocks, or in any field
             cp.own[0].kernel(dm) and cp.own[0].follow_orbitals(). There is no such
             search for fragments of several atoms: check their energies in the output.
@@ -376,7 +381,8 @@ class Counterpoise(lib.StreamObject):
                                "but its SCF calculation did not converge. Select a state with own[i]."
                                % (atoms, low.e_tot, old))
         logger.warn(self, "The SCF calculation of atom %s ended in an excited state, %.10g hartree. "
-                    "The state at %.10g hartree is used instead. Select a state with own[i] if the "
+                    "The state at %.10g hartree, the lowest one found with orbitals of definite "
+                    "angular momentum along the field, is used instead. Select a state with own[i] if the "
                     "molecule needs another one.", atoms, old, own.e_tot)
 
     def _in_full_basis(self, own, electrons):
