@@ -48,13 +48,14 @@ uncontracted aug-cc-pVTZ and all spins parallel, for the field B0 = 1 au across 
 Distances: 149.0 pm in H3 and 146.0 pm in H7 at 1 B0, 92.6 pm in H3 at 3 B0, 188.3 pm in CH.
 """
 
+import itertools
 import numpy as np
 from pyscf import gto, lib
 from pyscf.grad import rhf as rhf_grad
 from pyscf.lib import logger
 from pyscf.scf import hf
 from pyscf.dft import KohnShamDFT
-from pyscf.london import dft, int1e, int3c, scf
+from pyscf.london import dft, int1e, int3c, scf, symm
 from pyscf.london.df import mol_settings
 from pyscf.london.grad import monomial_overlap
 from pyscf.london.hessian import gradient, move_orbitals
@@ -119,6 +120,61 @@ def _functions(mol, atoms):
     return np.hstack([np.arange(*slices[ia, 2:]) for ia in atoms])
 
 
+def _gap(mf):
+    e, occ = np.atleast_2d(mf.mo_energy), np.atleast_2d(mf.mo_occ) > 0
+    return min((x[~o].min() - x[o].max() for x, o in zip(e, occ) if o.any() and not o.all()),
+               default=np.inf)
+
+
+def lower_atom(mf, tol=1e-6):
+    """Look for a lower state of an atom with the field along z
+
+    One electron (RHF, RKS: a pair) is moved from the highest occupied orbital of a
+    quantum number m to the lowest empty one of another m, for all pairs of m, with
+    an SCF calculation for each. This is repeated from the lowest state until the
+    energy does not fall by more than tol. The spin is not changed. Returns mf if
+    no lower state is found.
+
+    Only states whose orbitals have a definite m are found, by single moves. A solution
+    that mixes different m can be lower still, e.g. by 0.008 hartree for C with two
+    unpaired electrons at 0.7 au in uncontracted aug-cc-pVDZ.
+    """
+    basis = symm.block_basis(mf.mol, mf.B, mf.origin)
+    keys = list(basis)
+    s = mf.get_ovlp()
+    while True:
+        es, occs = np.atleast_2d(mf.mo_energy), np.atleast_2d(mf.mo_occ) > 0
+        cs = np.asarray(mf.mo_coeff).reshape(len(es), s.shape[0], -1)
+        label = [np.argmax([np.linalg.norm(basis[k].conj().T.dot(s).dot(c), axis=0) for k in keys],
+                           axis=0) for c in cs]
+        count = np.array([[np.sum(o & (x == k)) for o, x in zip(occs, label)]
+                          for k in range(len(keys))])
+        best = mf
+        for spin, e in enumerate(es):
+            for a, b in itertools.permutations(range(len(keys)), 2):
+                full = np.where(occs[spin] & (label[spin] == a))[0]
+                empty = np.where(~occs[spin] & (label[spin] == b))[0]
+                if len(full) == 0 or len(empty) == 0:
+                    continue
+                i, j = full[np.argmax(e[full])], empty[np.argmin(e[empty])]
+                n = count.copy()
+                n[a, spin] -= 1
+                n[b, spin] += 1
+                occ = np.array(mf.mo_occ)
+                x = occ if occ.ndim == 1 else occ[spin]
+                x[[i, j]] = x[[j, i]]
+                new = mf.copy()
+                new.with_df = mf.with_df
+                new.conv_tol, new.conv_tol_grad = 1e-7, None
+                new.occupy_blocks({k: x if len(es) == 2 else x[0] for k, x in zip(keys, n)})
+                new.kernel(dm0=mf.make_rdm1(mf.mo_coeff, occ))
+                if new.converged and new.e_tot < best.e_tot - tol:
+                    best = new
+        if best is mf:
+            return mf
+        mf = best
+
+
 class Counterpoise(lib.StreamObject):
     """
     Args:
@@ -137,9 +193,13 @@ class Counterpoise(lib.StreamObject):
         own : SCF objects of the fragments in their own basis sets. The state of a
             fragment can be selected here before kernel(), for example
             cp.own[0].occupy_blocks({...}).
-            Without a selection the SCF of an atom can end in an excited state, mostly
-            in a field along none of the axes. Check own[i].e_tot: the energy of an
-            atom does not depend on the direction of the field.
+            Near a field where states cross, the SCF of an atom can end in an excited
+            state. Without a selection, kernel() therefore looks for a lower state of each
+            atom among those with a definite angular momentum along the field (see
+            lower_atom) and warns if it has changed to one (not with verbose=0). To keep
+            another state use cp.own[0].occupy_blocks, or in any field
+            cp.own[0].kernel(dm) and cp.own[0].follow_orbitals(). There is no such
+            search for fragments of several atoms: check their energies in the output.
         full : the fragments in the basis of the molecule. They are made by kernel()
             and follow the occupied orbitals of own, so that both energies belong
             to the same state.
@@ -264,7 +324,12 @@ class Counterpoise(lib.StreamObject):
             if not own.converged:
                 raise RuntimeError("SCF not converged for the fragment of the atoms %s"
                                    % (electrons[0],))
+            self._leave_excited_state(own, electrons[0])
             full.append(self._in_full_basis(own, electrons))
+            if own.mol.nelectron > 1:
+                logger.note(self, "Fragment %s: %s electrons, E = %.10g, in the basis set of the "
+                            "molecule %.10g, lowest empty - highest occupied orbital %.4g",
+                            electrons[0], own.mol.nelec, own.e_tot, full[-1].e_tot, _gap(own))
         self.full = full
         self._shared = None
         self.e_bsse = sum(x.e_tot - y.e_tot for x, y in zip(full, self.own) if x is not None)
@@ -275,6 +340,48 @@ class Counterpoise(lib.StreamObject):
         logger.note(self, "Counterpoise correction %.12g, corrected energy = %.15g, "
                     "interaction energy = %.12g", -self.e_bsse, self.e_tot, self.e_bind)
         return self.e_tot
+
+    # lowest states of the atoms with the field along z
+    _atoms = None
+
+    def _leave_excited_state(self, own, atoms):
+        """Change own to a lower state if it is an atom, no state was selected and there is one"""
+        mol = own.mol
+        if (len(atoms) > 1 or mol.nelectron == 1 or own._follow is not None or
+                own._blocks is not None or not self.B.any()):
+            return
+        b = np.linalg.norm(self.B)
+        key = (mol.atom_symbol(0), str(mol._basis[mol.atom_symbol(0)]), mol.cart, mol.nelec, b)
+        if self._atoms is None:
+            self._atoms = {}
+        if key not in self._atoms:
+            z = own.copy()
+            z.verbose = 0
+            z.B, z.origin = (0, 0, b), mol.atom_coord(0)
+            z.kernel()
+            self._atoms[key] = lower_atom(z) if z.converged else None
+        low = self._atoms[key]
+        # the energy depends on the orientation of the grid
+        tol = 1e-4 if isinstance(own, KohnShamDFT) else 1e-5
+        if low is None or low.e_tot > own.e_tot - tol:
+            return
+        # rotation by 180 degrees about the bisector of z and B. The orbitals of an atom
+        # have a common phase, so that the gauge origin does not matter.
+        v = self.B / b + (0, 0, 1)
+        rot = np.diag((1., -1., -1.)) if v.dot(v) < 1e-12 else 2 * np.outer(v, v) / v.dot(v) - np.eye(3)
+        c = np.matmul(gto.mole.ao_rotation_matrix(mol, rot), low.mo_coeff)
+        old = own.e_tot
+        own.follow_orbitals(c, low.mo_occ)
+        own.kernel(dm0=own.make_rdm1(c, low.mo_occ))
+        own.aufbau()
+        if not own.converged or abs(own.e_tot - low.e_tot) > tol:
+            raise RuntimeError("The atom %s has a state at %.10g hartree, below the one found (%.10g), "
+                               "but its SCF calculation did not converge. Select a state with own[i]."
+                               % (atoms, low.e_tot, old))
+        logger.warn(self, "The SCF calculation of atom %s ended in an excited state, %.10g hartree. "
+                    "The state at %.10g hartree, the lowest one found with orbitals of definite "
+                    "angular momentum along the field, is used instead. Select a state with own[i] if the "
+                    "molecule needs another one.", atoms, old, own.e_tot)
 
     def _in_full_basis(self, own, electrons):
         mol = self.mf.mol

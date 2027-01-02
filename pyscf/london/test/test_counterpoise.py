@@ -14,6 +14,7 @@
 # limitations under the License.
 
 
+import io
 import unittest
 import numpy as np
 from pyscf import gto, scf, london
@@ -117,6 +118,43 @@ class KnownValues(unittest.TestCase):
         cp.kernel()
         self.assertGreater(cp.own[0].e_tot, tight(cp.own[0].copy().aufbau()).kernel() + .05)
         self.assertLess(abs(cp.full[0].e_tot - cp.own[0].e_tot), .02)
+
+    def test_excited_atom(self):
+        """The SCF calculation of C ends 0.17 hartree too high, in any direction of the field"""
+        atom = "C .3 0 0; H .3 0 2.1"
+        ref = None
+        for B, cart in (((0, 0, .981), False), ((.0875, .0625, .975), False), ((.5, -.6, -.59), True),
+                        ((0, 0, -.981), False)):
+            B = np.array(B) * .981 / np.linalg.norm(B)
+            mol = gto.M(atom=atom, unit="B", basis="cc-pvdz", spin=3, cart=cart, verbose=0)
+            mf = london.UHF(mol, B, (.5, 1, 0))
+            mf.conv_tol, mf.max_cycle = 1e-10, 200
+            mf.kernel()
+            cp = mf.counterpoise(spins=(4, 1))
+            high = cp.own[0].copy().run()
+            cp.verbose, cp.stdout = 3, io.StringIO()
+            cp.min_overlap = .8  # a small basis set for the third direction
+            cp.kernel()
+            self.assertLess(cp.own[0].e_tot, high.e_tot - .1)
+            if not cart:
+                ref = cp.own[0].e_tot if ref is None else ref
+                self.assertAlmostEqual(cp.own[0].e_tot, ref, 7)
+            out = cp.stdout.getvalue()
+            self.assertIn("ended in an excited state", out)
+            self.assertIn("Fragment [0]: (5, 1) electrons", out)
+
+        # a state selected by the user is kept
+        cp = mf.counterpoise(spins=(4, 1))
+        cp.own[0].kernel()
+        cp.own[0].follow_orbitals()
+        cp.kernel()
+        self.assertAlmostEqual(cp.own[0].e_tot, high.e_tot, 7)
+
+        # the electrons are moved in pairs
+        z = london.RHF(gto.M(atom="Be", basis="cc-pvdz", verbose=0), (0, 0, .4)).run()
+        low = counterpoise.lower_atom(z)
+        self.assertLess(low.e_tot, z.e_tot - .05)
+        self.assertEqual(low.mo_occ.sum(), 4)
 
     def test_lost_state(self):
         """Li in a basis set that is too small for the field: with the functions of
