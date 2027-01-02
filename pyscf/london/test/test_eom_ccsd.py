@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import copy
 import unittest
 import numpy as np
 from pyscf import scf, cc, fci, lib, london
@@ -83,6 +84,52 @@ class KnownValues(unittest.TestCase):
             y1, y2 = eom.vector_to_amplitudes(eom.matvec(x))
             self.check(y1, d1, 1e-9)
             self.check(y2, d2, 1e-9)
+
+    def test_spin_blocks(self):
+        """The matrix in spin blocks is the same as that in spin orbitals without
+        separate spins, for all changes of the spin, and RHF and UHF references do
+        not need arrays over all spin orbitals"""
+        uhf = solve(london.UHF(molecule(OH, spin=1), (.1, -.05, .2)))
+        rhf = solve(london.RHF(molecule(LIH), (.1, -.05, .2)))
+        # no beta electrons
+        quartet = solve(london.UHF(molecule("Li 0 0 0", "6-31g", 3), (0, .1, .3)))
+        rng = np.random.RandomState(5)
+        for mf in (uhf, rhf, quartet):
+            mycc = coupled_cluster(mf)
+            for ms in (0, -1, 1):
+                mycc.EOMEE(delta_ms=ms).kernel()
+            self.assertIsNone(mycc._full_eris)
+            self.assertIsNone(mycc._full)
+
+            other = ccsd.CCSD(london.GHF(mf.mol, mf.B))
+            other._full = mycc.t1, mycc.t2
+            other._full_eris = eris = copy.copy(mycc._eris)
+            b = np.zeros((eris.nvir, eris.bvv[0].shape[1], eris.nvir), dtype=np.complex128)
+            for sl, x in zip(eris.virtual, eris.bvv):
+                b[sl, :, sl] = x
+            eris.virtual, eris.bvv, eris.label = [slice(0, eris.nvir)], [b], 0 * eris.label
+            ref = other.EOMEE()
+            for ms in (0, -1, 1):
+                eom = mycc.EOMEE(delta_ms=ms)
+                n = eom.vector_size()
+                if n == 0:
+                    continue
+                x = rng.rand(n) + 1j * rng.rand(n)
+                r1, r2 = eom.vector_to_amplitudes(x)
+                self.check(eom.amplitudes_to_vector(r1, r2), x, 1e-14)
+                y1, y2 = eom.vector_to_amplitudes(eom.matvec(x))
+                z1, z2 = ref.vector_to_amplitudes(ref.matvec(ref.amplitudes_to_vector(r1, r2)))
+                if mf is rhf:  # its orbital energies do not contain the spin Zeeman energy
+                    z1 = z1 - ms * np.linalg.norm(mf.B) * r1
+                    z2 = z2 - ms * np.linalg.norm(mf.B) * r2
+                self.check(y1, z1, 1e-11)
+                self.check(y2, z2, 1e-11)
+                # without stored integrals <ab||ef>
+                y = eom.matvec(x)
+                stored, mycc._ueris.vvvv = mycc._ueris.vvvv, {}
+                self.assertEqual(set(stored), {"aa", "ab", "bb"} if mf is not quartet else {"aa", "ab"})
+                self.check(eom.matvec(x), y, 1e-11)
+                mycc._ueris.vvvv = stored
 
     def test_zero_field(self):
         """EOM-UCCSD of PySCF, without and with spin flip, all electrons and

@@ -30,97 +30,214 @@ point against the field and have the lower spin Zeeman energy, -|B|/2. It is
 contained in the excitation energies, also for RHF. The module mp2 explains how to choose
 the auxiliary bases for consistent results.
 
-<ab||ef> is never stored, as in ccsd.py. Index letters: i,j,m,n occupied, a,b,e,f
-virtual.
+RHF and UHF references: all quantities are divided into spin blocks as in uccsd.py.
+The keys of a block are the spins of its indices, and contract() sums over the
+blocks that exist. An excitation vector has the blocks that change Ms by delta_ms, for
+example r_ij^ab "aaab" and "abbb" for delta_ms = -1. The two-component orbitals of a
+GHF reference are treated as one kind of spin, with the only blocks "aa" and "aaaa".
+
+<ab||ef> is stored only if the memory is sufficient. Index letters: i,j,m,n
+occupied, a,b,e,f virtual.
 """
 
+import itertools
 import numpy as np
 import scipy.linalg
 from pyscf import lib
 from pyscf.lib import logger
 from pyscf.scf import hf
-from pyscf.london.ccsd import _perm_ij, _perm_ab
+from pyscf.london import uccsd
+from pyscf.london.uccsd import SPIN, Blocks, block
 
-einsum = lib.einsum
+ONE = tuple("".join(x) for x in itertools.product(SPIN, repeat=2))
+TWO = tuple("".join(x) for x in itertools.product(SPIN, repeat=4))
+# one of the equivalent blocks of x_pqrs = -x_qprs = -x_pqsr
+SORTED = tuple(x for x in TWO if x[0] <= x[1] and x[2] <= x[3])
+
+
+def _contract(subscripts, x, y, keys=None, pair=None):
+    """uccsd.contract without the blocks that vanish by spin; all blocks by default"""
+    if keys is None:
+        keys = ONE if len(subscripts.split("->")[1]) == 2 else TWO
+    out = uccsd.contract(subscripts, x, y, keys, pair)
+    return Blocks((key, z) for key, z in out.items() if isinstance(z, np.ndarray))
+
+
+def _add(*terms):
+    """Linear combination of Blocks: factor, blocks, factor, blocks, ..."""
+    out = Blocks()
+    for factor, x in zip(terms[::2], terms[1::2]):
+        for key in x:
+            y = block(x, key)
+            if key in out:
+                out[key] += factor * y
+            else:
+                out[key] = factor * y
+    return out
+
+
+def _exchange(key, axes):
+    """The key and the order of the indices after an exchange of two of them"""
+    order = [0, 1, 2, 3]
+    order[axes[0]], order[axes[1]] = axes[1], axes[0]
+    return "".join(key[p] for p in order), order
+
+
+def _with_exchange(keys, *pairs):
+    """keys, and those needed to antisymmetrize the blocks keys in pairs of indices"""
+    for axes in pairs:
+        keys = [*keys, *(_exchange(key, axes)[0] for key in keys)]
+    return tuple(dict.fromkeys(keys))
+
+
+def _antisymmetrize(x, keys, *pairs):
+    """x minus x with two indices exchanged, one after the other for all pairs"""
+    for n, axes in enumerate(pairs):
+        out = Blocks()
+        for key in _with_exchange(keys, *pairs[n+1:]):
+            other, order = _exchange(key, axes)
+            if key in x and other in x:
+                out[key] = x[key] - x[other].transpose(order)
+            elif key in x:
+                out[key] = x[key]
+            elif other in x:
+                out[key] = -x[other].transpose(order)
+        x = out
+    return x
+
+
+def _complete(x):
+    """All blocks of an antisymmetric quantity from those of SORTED, without copies"""
+    out = Blocks(x)
+    for key, y in x.items():
+        ij, order = _exchange(key, (0, 1))
+        ab = _exchange(key, (2, 3))[0]
+        if ij != key:
+            out[ij] = uccsd._Negative(y.transpose(order))
+        if ab != key:
+            out[ab] = uccsd._Negative(y.transpose(0, 1, 3, 2))
+        if ij != key and ab != key:
+            out[ij[:2] + ab[2:]] = y.transpose(1, 0, 3, 2)
+    return out
+
+
+class _OneKind(uccsd._UERIs):
+    """The integrals of a GHF reference, a ccsd._ERIs object, as blocks with the
+    spin "a" only"""
+    def __init__(self, eris):
+        self.nocc, self.nvir = (eris.nocc,), (eris.nvir,)
+        self.eocc, self.evir = (eris.eocc,), (eris.evir,)
+        for name in ("oooo", "ooov", "oovv", "ovvo", "ovvv", "ovoo"):
+            setattr(self, name, Blocks(aaaa=getattr(eris, name)))
+        self.bvv, self.vvvv = eris.bvv, {}
 
 
 class _Intermediates:
-    """Matrix elements of exp(-T) H exp(T). The part of <ab||ei> that needs
-    <ab||ef> is left to the function sigma. zeeman: spin Zeeman energies of the
-    occupied and of the virtual orbitals that eris does not contain"""
+    """Matrix elements of exp(-T) H exp(T). Terms with <ab||ef>, and the part of
+    <ma||ef> with the amplitudes t1, are left to the function sigma. t1 and t2: lists of
+    the blocks "aa", "bb", and "aaaa", "abab", "bbbb". zeeman: spin Zeeman energies of the
+    alpha and beta orbitals that eris does not contain"""
 
     def __init__(self, eris, t1, t2, zeeman=(0, 0)):
         ooov, oovv, ovvv, ovvo = eris.ooov, eris.oovv, eris.ovvv, eris.ovvo
-        self.eris, self.t1, self.t2 = eris, t1, t2
-        self.tau = tau = t2 + _perm_ab(einsum("ia,jb->ijab", t1, t1))
-        self.fov = fov = einsum("nf,mnef->me", t1, oovv)
-        self.fvv = (np.diag(eris.evir + zeeman[1]) + einsum("mf,mafe->ae", t1, ovvv) -
-                    .5 * einsum("mnaf,mnef->ae", tau, oovv))
-        self.foo = (np.diag(eris.eocc + zeeman[0]) + einsum("ne,mnie->mi", t1, ooov) +
-                    .5 * einsum("inef,mnef->mi", tau, oovv))
-        self.oooo = (eris.oooo + _perm_ab(einsum("je,mnie->mnij", t1, ooov)) +
-                     .5 * einsum("ijef,mnef->mnij", tau, oovv))
-        self.ooov = ooov + einsum("if,mnfe->mnie", t1, oovv)
-        self.ovvv = ovvv - einsum("na,mnef->maef", t1, oovv)  # <ma||ef>
-        linear = ovvo - einsum("njbf,mnef->mbej", t2, oovv)
-        self.ovvo = (linear + einsum("jf,mbef->mbej", t1, self.ovvv) +
-                     einsum("nb,mnje->mbej", t1, ooov))
-        self.ovoo = (eris.ovoo - einsum("me,ijbe->mbij", fov, t2) -
-                     einsum("nb,mnij->mbij", t1, self.oooo) +
-                     .5 * einsum("mbef,ijef->mbij", ovvv, tau) +
-                     _perm_ab(einsum("jnbe,mnie->mbij", t2, ooov) +
-                              einsum("ie,mbej->mbij", t1, linear)))
-        x = einsum("mbef,miaf->abei", ovvv, t2) + einsum("ma,mbei->abei", t1, linear)
-        self.vvvo = (-ovvv.conj().transpose(2, 3, 1, 0) - einsum("me,miab->abei", fov, t2) -
-                     .5 * einsum("mnie,mnab->abei", ooov, tau) - x + x.transpose(1, 0, 2, 3))
+        self.eris = eris
+        self.t1 = t1 = Blocks((s + s, x) for s, x in zip(SPIN, t1))
+        self.t2 = t2 = _complete(dict(zip(uccsd.PAIRS, t2)))
+        ab = 2, 3
+        keys = [key for key in SORTED if key in t2]
+        tt = _contract("ia,jb->ijab", t1, t1, _with_exchange(keys, ab))
+        self.tau = tau = _complete(_add(1, {key: t2[key] for key in keys}, 1, _antisymmetrize(tt, keys, ab)))
+
+        def diagonal(energies):
+            return {s + s: np.diag(e + z + 0j) for s, e, z in zip(SPIN, energies, zeeman)}
+        self.fov = fov = _contract("nf,mnef->me", t1, oovv)
+        self.fvv = _add(1, diagonal(eris.evir), 1, _contract("mf,mafe->ae", t1, ovvv),
+                        -.5, _contract("mnaf,mnef->ae", tau, oovv, pair="mn"))
+        self.foo = _add(1, diagonal(eris.eocc), 1, _contract("ne,mnie->mi", t1, ooov),
+                        .5, _contract("inef,mnef->mi", tau, oovv, pair="ef"))
+        x = _contract("je,mnie->mnij", t1, ooov, _with_exchange(SORTED, ab))
+        self.oooo = _complete(_add(1, {key: eris.oooo[key] for key in SORTED if key in eris.oooo},
+                                   1, _antisymmetrize(x, SORTED, ab),
+                                   .5, _contract("ijef,mnef->mnij", tau, oovv, SORTED, "ef")))
+        self.ooov = _add(1, ooov, 1, _contract("if,mnfe->mnie", t1, oovv))
+        linear = _add(1, ovvo, -1, _contract("njbf,mnef->mbej", t2, oovv))
+        self.ovvo = _add(1, linear, 1, _contract("jf,mbef->mbej", t1, ovvv),
+                         1, _contract("nb,mnje->mbej", t1, self.ooov))
+
+        half = [key for key in TWO if key[2] <= key[3]]  # blocks of <mb||ij>
+        x = _add(1, _contract("jnbe,mnie->mbij", t2, ooov), 1, _contract("ie,mbej->mbij", t1, linear))
+        self.ovoo = _add(1, {key: eris.ovoo[key] for key in half if key in eris.ovoo},
+                         -1, _contract("me,ijbe->mbij", fov, t2, half),
+                         -1, _contract("nb,mnij->mbij", t1, self.oooo, half),
+                         .5, _contract("mbef,ijef->mbij", ovvv, tau, half, "ef"),
+                         1, _antisymmetrize(x, half, ab))
+        half = [key for key in TWO if key[0] <= key[1]]  # blocks of <ab||ei>
+        x = _add(1, _contract("mbef,miaf->abei", ovvv, t2), 1, _contract("ma,mbei->abei", t1, linear))
+        bare = Blocks()  # <ab||ei> = -<ie||ab>^*
+        for key in half:
+            other = key[3] + key[2] + key[:2]
+            if other in ovvv:
+                bare[key] = -block(ovvv, other).conj().transpose(2, 3, 1, 0)
+        self.vvvo = _add(1, bare, -1, _contract("me,miab->abei", fov, t2, half),
+                         -.5, _contract("mnie,mnab->abei", ooov, tau, half, "mn"),
+                         -1, _antisymmetrize(x, half, (0, 1)))
 
 
 def _ladder(eris, x):
-    """1/2 sum_ef <ab||ef> x_ij^ef, for any change of the spin"""
-    out = np.zeros_like(x)
-    for i in range(eris.nocc):
-        for j in range(i):
-            for k, vk in enumerate(eris.virtual):
-                for l, vl in enumerate(eris.virtual[:k+1]):
-                    xij = x[i, j, vk, vl]
-                    if not np.any(xij):
-                        continue
-                    bk, bl = eris.bvv[k], eris.bvv[l]  # [a,P,e]
-                    ne, nf = xij.shape
-                    y = np.empty_like(xij)
-                    for p0, p1 in lib.prange(0, ne, max(1, 2**22 // (bk.shape[1] * nf))):
-                        z = bk[p0:p1].reshape(-1, ne).dot(xij)
-                        y[p0:p1] = z.reshape(p1 - p0, -1).dot(bl.reshape(nf, -1).T)
-                    out[i, j, vk, vl] = y
-                    if k != l:
-                        out[i, j, vl, vk] = -y.T
-            out[j, i] = -out[i, j]
+    """1/2 sum_ef <ab||ef> x_ij^ef"""
+    out = Blocks()
+    for key, y in x.items():
+        if key[0] == key[1]:
+            i, j = np.tril_indices(len(y), -1)
+            out[key] = np.zeros_like(y)
+            out[key][i, j] = z = eris.ladder(y[i, j], key[2:])
+            out[key][j, i] = -z
+        else:
+            out[key] = eris.ladder(y, key[2:])
     return out
 
 
 def sigma(h, r1, r2):
     """Product of the matrix with a vector: the derivative of the CCSD
-    equations with respect to the amplitudes"""
+    equations with respect to the amplitudes. r1 and r2: blocks of the vector,
+    r2 those of SORTED"""
     eris, t1, t2 = h.eris, h.t1, h.t2
-    oovv = eris.oovv
-    s1 = einsum("ae,ie->ia", h.fvv, r1) - einsum("mi,ma->ia", h.foo, r1)
-    s1 += einsum("me,imae->ia", h.fov, r2) + einsum("maei,me->ia", h.ovvo, r1)
-    s1 -= .5 * (einsum("mnie,mnae->ia", h.ooov, r2) + einsum("maef,imef->ia", h.ovvv, r2))
+    oovv, ovvv = eris.oovv, eris.ovvv
+    ij, ab, one, two = (0, 1), (2, 3), tuple(r1), tuple(r2)
 
     # <ab||ef> with t1 and t2 dressing; the products r1 t1 belong to <ab||ej>
-    x = r2 + _perm_ij(_perm_ab(einsum("ia,jb->ijab", r1, t1)))
-    s2 = _ladder(eris, x)
-    s2 += .25 * einsum("mnab,mnij->ijab", h.tau, einsum("mnef,ijef->mnij", oovv, x))
-    s2 -= _perm_ab(einsum("ma,mbij->ijab", t1, .5 * einsum("mbef,ijef->mbij", eris.ovvv, x)))
+    x = _contract("ia,jb->ijab", r1, t1, _with_exchange(two, ij, ab))
+    x = _add(1, r2, 1, _antisymmetrize(x, two, ij, ab))
+    ladder = _ladder(eris, x)
+    x, r2 = _complete(x), _complete(r2)
+    mnij = _contract("mnef,ijef->mnij", oovv, x, SORTED, "ef")
+    mbij = _contract("mbef,ijef->mbij", ovvv, x, [key for key in TWO if key[2] <= key[3]], "ef")
 
-    fvv = (-einsum("mbef,mf->be", h.ovvv, r1) - .5 * einsum("mnbf,mnef->be", r2, oovv))
-    foo = einsum("mnje,ne->mj", h.ooov, r1) + .5 * einsum("jnef,mnef->mj", r2, oovv)
-    s2 += _perm_ab(einsum("be,ijae->ijab", h.fvv, r2) + einsum("be,ijae->ijab", fvv, t2) -
-                   einsum("mbij,ma->ijab", h.ovoo, r1))
-    s2 += _perm_ij(einsum("abej,ie->ijab", h.vvvo, r1) - einsum("mj,imab->ijab", h.foo, r2) -
-                   einsum("mj,imab->ijab", foo, t2))
-    s2 += .5 * einsum("mnij,mnab->ijab", h.oooo, r2)
-    s2 += _perm_ij(_perm_ab(einsum("imae,mbej->ijab", r2, h.ovvo)))
+    # change of the one-electron matrix elements
+    fov = _contract("mf,nmef->ne", r1, oovv)
+    foo = _contract("jnef,mnef->mj", r2, oovv, pair="ef")
+    fvv = _add(-1, _contract("mbef,mf->be", ovvv, r1), -1, _contract("nb,ne->be", t1, fov),
+               -.5, _contract("mnbf,mnef->be", r2, oovv, pair="mn"))
+
+    s1 = _add(1, _contract("ae,ie->ia", h.fvv, r1, one), -1, _contract("mi,ma->ia", h.foo, r1, one),
+              1, _contract("me,imae->ia", h.fov, r2, one), 1, _contract("maei,me->ia", h.ovvo, r1, one),
+              -.5, _contract("mnie,mnae->ia", h.ooov, r2, one, "mn"),
+              -.5, _contract("maef,imef->ia", ovvv, r2, one, "ef"),
+              -.5, _contract("na,ni->ia", t1, foo, one))
+
+    foo = _add(.5, foo, 1, _contract("mnje,ne->mj", h.ooov, r1))
+    keys = _with_exchange(two, ab)
+    pab = _add(1, _contract("be,ijae->ijab", h.fvv, r2, keys), 1, _contract("be,ijae->ijab", fvv, t2, keys),
+               -1, _contract("mbij,ma->ijab", h.ovoo, r1, keys),
+               -.5, _contract("ma,mbij->ijab", t1, mbij, keys))
+    keys = _with_exchange(two, ij)
+    pij = _add(1, _contract("abej,ie->ijab", h.vvvo, r1, keys), -1, _contract("mj,imab->ijab", h.foo, r2, keys),
+               -1, _contract("mj,imab->ijab", foo, t2, keys))
+    ring = _contract("imae,mbej->ijab", r2, h.ovvo, _with_exchange(two, ij, ab))
+    s2 = _add(1, ladder, .25, _contract("mnab,mnij->ijab", h.tau, mnij, two, "mn"),
+              .5, _contract("mnij,mnab->ijab", h.oooo, r2, two, "mn"),
+              1, _antisymmetrize(pab, two, ab), 1, _antisymmetrize(pij, two, ij),
+              1, _antisymmetrize(ring, two, ij, ab))
     return s1, s2
 
 
@@ -259,7 +376,7 @@ class EOMEE(lib.StreamObject):
         self.nroots = nroots
         self.delta_ms = delta_ms
         self.follow = follow
-        self._h = self._packing = None
+        self._h = self._one_kind = None
         self._clear()
 
     def _clear(self):
@@ -269,83 +386,128 @@ class EOMEE(lib.StreamObject):
     def e_tot(self):
         return None if self.e is None else self._cc.e_tot + self.e
 
-    def _spins(self):
-        """0 for alpha and 1 for beta, of the occupied and the virtual orbitals"""
-        eris = self._cc._eris
-        sv = np.zeros(eris.nvir, dtype=int)
-        for k, sl in enumerate(eris.virtual):
-            sv[sl] = k
-        return eris.label, sv
+    def _integrals(self):
+        """Integrals in spin blocks"""
+        mycc = self._cc
+        if mycc._ueris is not None:
+            return mycc._ueris
+        if self._one_kind is None or self._one_kind[0] is not mycc._eris:
+            self._one_kind = mycc._eris, _OneKind(mycc._eris)
+        return self._one_kind[1]
 
-    def _index(self):
-        """Elements of the amplitudes that belong to the block: (i,a), and (i,j,a,b)
-        with i<j, a<b, as positions in the flattened arrays"""
-        if self._packing is not None and self._packing[0] == self.delta_ms:
-            return self._packing[1:]
-        eris = self._cc._eris
-        if self.delta_ms not in ((0,) if len(eris.virtual) == 1 else (0, 1, -1)):
+    def _layout(self):
+        """Blocks of the vector: keys and shapes of r1, and for r2 those of SORTED,
+        with the positions of the pairs i<j and a<b if they have the same spin"""
+        eris = self._integrals()
+        kinds = len(eris.nocc)
+        if self.delta_ms not in ((0,) if kinds == 1 else (0, 1, -1)):
             raise ValueError("delta_ms = %s for a reference with %d kinds of orbitals"
-                             % (self.delta_ms, len(eris.virtual)))
-        o, v = eris.nocc, eris.nvir
-        so, sv = self._spins()
-        singles = np.where((sv - so[:, None]).ravel() == -self.delta_ms)[0]
-        i, j = np.triu_indices(o, 1)
-        a, b = np.triu_indices(v, 1)
-        doubles = [((i[p] * o + j[p]) * v + a) * v + b for p in range(len(i))]
-        doubles = [x[sv[a] + sv[b] - so[i[p]] - so[j[p]] == -self.delta_ms] for p, x in enumerate(doubles)]
-        doubles = np.hstack(doubles) if doubles else np.zeros(0, dtype=int)
-        self._packing = self.delta_ms, singles, doubles
-        return singles, doubles
+                             % (self.delta_ms, kinds))
+        o, v = dict(zip(SPIN, eris.nocc)), dict(zip(SPIN, eris.nvir))
+
+        def belongs(key):
+            n = len(key) // 2
+            return set(key) <= set(o) and key[n:].count("b") - key[:n].count("b") == -self.delta_ms
+
+        def pairs(size, s, t):
+            if s == t:
+                return np.ravel_multi_index(np.triu_indices(size[s], 1), (size[s],) * 2)
+            return np.arange(size[s] * size[t])
+        one = {key: (o[key[0]], v[key[1]]) for key in ONE if belongs(key)}
+        two = {key: ((o[key[0]], o[key[1]], v[key[2]], v[key[3]]), pairs(o, *key[:2]), pairs(v, *key[2:]))
+               for key in SORTED if belongs(key)}
+        return one, two
 
     def vector_size(self):
-        return sum(x.size for x in self._index())
+        one, two = self._layout()
+        return sum(x * y for x, y in one.values()) + sum(x.size * y.size for _, x, y in two.values())
+
+    def _pack(self, r1, r2):
+        one, two = self._layout()
+        out = [r1[key].ravel() for key in one]
+        for key, (shape, ij, ab) in two.items():
+            out.append(r2[key].reshape(shape[0] * shape[1], shape[2] * shape[3])[ij[:, None], ab].ravel())
+        return np.hstack(out)
+
+    def _unpack(self, x):
+        one, two = self._layout()
+        r1, r2, p = Blocks(), Blocks(), 0
+        for key, shape in one.items():
+            r1[key] = x[p:p+shape[0]*shape[1]].reshape(shape)
+            p += r1[key].size
+        for key, (shape, ij, ab) in two.items():
+            y = np.zeros((shape[0] * shape[1], shape[2] * shape[3]), dtype=np.complex128)
+            y[ij[:, None], ab] = x[p:p+ij.size*ab.size].reshape(ij.size, ab.size)
+            p += ij.size * ab.size
+            y = y.reshape(shape)
+            if key[0] == key[1]:
+                y = y - y.transpose(1, 0, 2, 3)
+            if key[2] == key[3]:
+                y = y - y.transpose(0, 1, 3, 2)
+            r2[key] = y
+        return r1, r2
+
+    def _sizes(self):
+        """Numbers of (alpha, beta) orbitals, occupied and virtual; (n, 0) for GHF"""
+        eris = self._integrals()
+        return [(*n, 0)[:2] for n in (eris.nocc, eris.nvir)]
 
     def amplitudes_to_vector(self, r1, r2):
-        singles, doubles = self._index()
-        return np.append(r1.ravel()[singles], r2.ravel()[doubles])
+        """The vector of spin-orbital amplitudes [i,a] and [i,j,a,b], alpha before beta"""
+        o, v = ({"a": slice(0, n[0]), "b": slice(n[0], None)} for n in self._sizes())
+        one, two = self._layout()
+        return self._pack({key: r1[o[key[0]], v[key[1]]] for key in one},
+                          {key: r2[o[key[0]], o[key[1]], v[key[2]], v[key[3]]] for key in two})
 
     def vector_to_amplitudes(self, x):
-        singles, doubles = self._index()
-        o, v = self._cc.t1.shape
-        r1 = np.zeros(o * v, dtype=np.complex128)
-        r2 = np.zeros((o * v)**2, dtype=np.complex128)
-        r1[singles] = x[:singles.size]
-        r2[doubles] = x[singles.size:]
-        return r1.reshape(o, v), _perm_ij(_perm_ab(r2.reshape(o, o, v, v)))
+        """The inverse of amplitudes_to_vector"""
+        r1, r2 = self._unpack(x)
+        return uccsd._join(r1, "ov", *self._sizes()), uccsd._join(_complete(r2), "oovv", *self._sizes())
 
     def _hbar(self):
         mycc = self._cc
-        if self._h is None or self._h.t2 is not mycc.t2:
-            zeeman = 0, 0
-            if isinstance(mycc._scf, hf.RHF):
-                b = .5 * np.linalg.norm(mycc._scf.B)
-                zeeman = [b * (2 * s - 1) for s in self._spins()]
-            self._h = _Intermediates(mycc._eris, mycc.t1, mycc.t2, zeeman)
-        return self._h
+        amplitudes = mycc._amplitudes() if mycc._ueris is None else mycc.spin_blocks()
+        if self._h is None or self._h[0] is not amplitudes:
+            t1, t2 = amplitudes if mycc._ueris is not None else [(x,) for x in amplitudes]
+            b = .5 * np.linalg.norm(mycc._scf.B) if isinstance(mycc._scf, hf.RHF) else 0
+            self._h = amplitudes, _Intermediates(self._integrals(), t1, t2, (-b, b))
+        return self._h[1]
 
     def matvec(self, x):
-        return self.amplitudes_to_vector(*sigma(self._hbar(), *self.vector_to_amplitudes(x)))
+        return self._pack(*sigma(self._hbar(), *self._unpack(x)))
 
     def get_diag(self):
         """Approximate diagonal"""
         h = self._hbar()
-        d1 = h.fvv.diagonal() - h.foo.diagonal()[:, None]
-        d2 = d1[:, None, :, None] + d1[:, None]
-        return self.amplitudes_to_vector(d1 + np.einsum("iaai->ia", h.ovvo), d2)
+        one, two = self._layout()
+        fvv, foo = ({key[0]: x[key].diagonal() for key in x} for x in (h.fvv, h.foo))
+        r1 = {key: fvv[key[1]] - foo[key[0]][:, None] + np.einsum("iaai->ia", h.ovvo[key + key[::-1]])
+              for key in one}
+        r2 = {(i + j + a + b): (fvv[a][:, None] + fvv[b] - foo[i][:, None, None, None] -
+                                foo[j][:, None, None]) for i, j, a, b in two}
+        return self._pack(r1, r2)
+
+    def _singles(self):
+        """Blocks and the numbers of the orbitals i and a in them for the single
+        excitations, in the order of the vector"""
+        out = [(np.full(x * y, n), *(z.ravel() for z in np.indices((x, y))))
+               for n, (x, y) in enumerate(self._layout()[0].values())]
+        return [np.hstack(x) for x in zip(*out)]
 
     def _guess(self, n, maxsize=3000):
         """Eigenvectors of the block of single excitations"""
-        h, (singles, doubles) = self._hbar(), self._index()
-        size = singles.size + doubles.size
-        i, a = np.divmod(singles, h.t1.shape[1])
-        if i.size > maxsize:
-            d = (h.fvv.diagonal()[a] - h.foo.diagonal()[i]).real
-            select = np.sort(np.argsort(d)[:maxsize])
-        else:
-            select = np.arange(i.size)
-        i, a = i[select], a[select]
-        m = h.ovvo[i, a[:, None], a, i[:, None]]  # [ia,me] = W_maei
-        m = m + h.fvv[a[:, None], a] * (i[:, None] == i) - h.foo[i, i[:, None]] * (a[:, None] == a)
+        h, (label, i, a) = self._hbar(), self._singles()
+        size, diag = self.vector_size(), self.get_diag()[:i.size].real
+        select = np.sort(np.argsort(diag, kind="stable")[:maxsize])
+        m = np.zeros((select.size, select.size), dtype=np.complex128)  # [ia,me] = W_maei
+        keys = list(self._layout()[0])
+        where = [np.where(label[select] == k)[0] for k in range(len(keys))]
+        for (s, t), p in zip(keys, where):
+            ip, ap = i[select[p], None], a[select[p], None]
+            m[np.ix_(p, p)] += h.fvv[t + t][ap, ap.T] * (ip == ip.T) - h.foo[s + s][ip.T, ip] * (ap == ap.T)
+            for (u, w), q in zip(keys, where):
+                if u + t + w + s in h.ovvo:
+                    m[np.ix_(p, q)] += h.ovvo[u + t + w + s][i[select[q]], ap, a[select[q]], ip]
         e, c = np.linalg.eig(m)
         out = np.zeros((min(n, len(e)), size), dtype=np.complex128)
         out[:, select] = c[:, np.argsort(e.real, kind="stable")[:len(out)]].T
@@ -353,23 +515,23 @@ class EOMEE(lib.StreamObject):
 
     def _targets(self):
         """Unit vectors for the excitations to follow"""
-        singles, doubles = self._index()
-        o, v = self._cc.t1.shape
+        nocc, nvir = self._sizes()
+        o, v = sum(nocc), sum(nvir)
         out = []
         for x in self.follow:
             k = len(x) // 2
             if len(x) not in (2, 4) or not (all(0 <= p < o for p in x[:k]) and
                                             all(0 <= p < v for p in x[k:])):
                 raise ValueError("Excitation %s with %d occupied and %d virtual orbitals" % (x, o, v))
-            if k == 1:
-                where = np.where(singles == x[0] * v + x[1])[0]
-            else:
-                (i, j), (a, b) = sorted(x[:2]), sorted(x[2:])
-                where = singles.size + np.where(doubles == ((i * o + j) * v + a) * v + b)[0]
-            if len(where) == 0:
+            place = [(p, nocc[0]) for p in sorted(x[:k])] + [(p, nvir[0]) for p in sorted(x[k:])]
+            key = "".join(SPIN[int(p >= n)] for p, n in place)
+            r1, r2 = self._unpack(np.zeros(self.vector_size(), dtype=np.complex128))
+            r = r1 if k == 1 else r2
+            if key in r:
+                r[key][tuple(p - n if p >= n else p for p, n in place)] = 1
+            out.append(self._pack(r1, r2))
+            if not np.any(out[-1]):
                 raise ValueError("The excitation %s does not change Ms by %d" % (x, self.delta_ms))
-            out.append(np.zeros(singles.size + doubles.size, dtype=np.complex128))
-            out[-1][where[0]] = 1
         return out
 
     def kernel(self):
@@ -379,7 +541,7 @@ class EOMEE(lib.StreamObject):
         self._cc._check()
         if self.nroots < 1:
             raise ValueError("nroots = %s" % self.nroots)
-        size, ns = self.vector_size(), self._index()[0].size
+        size, ns = self.vector_size(), self._singles()[0].size
         nroots, target = self.nroots, None
         if self.follow is not None:
             target = self._targets()
@@ -388,9 +550,13 @@ class EOMEE(lib.StreamObject):
             self.converged, self.v = [], []
             self.e = self.e_imag = self.singles = np.zeros(0)
             return self.e
-        o, v = self._cc.t1.shape
-        log.info("London EOM-CCSD: delta Ms = %s, %d determinants, about %.0f MB", self.delta_ms, size,
-                 (3 * o * v**3 + 12 * (o * v)**2 + 60 * size) * 16e-6)
+        o, v = (sum(x) for x in self._sizes())
+        mem = (o * v**3 + 2 * (o * v)**2 + 60 * size) * 16e-6
+        log.info("London EOM-CCSD: delta Ms = %s, %d determinants, about %.0f MB", self.delta_ms, size, mem)
+        pairs = {}
+        for key, (_, ij, _) in self._layout()[1].items():
+            pairs[key[2:]] = pairs.get(key[2:], 0) + ij.size * nroots
+        self._integrals().store_vvvv(pairs, self.max_memory - lib.current_memory()[0] - mem)
         guess, c, select = self._guess(max(2 * nroots, nroots + 6))
         if target is not None:
             # the singles vectors that contain the excitation, and the excitation itself
@@ -429,8 +595,10 @@ class EOMEE(lib.StreamObject):
         """Single excitations (i, a, amplitude) of a state, the largest first. i counts
         the correlated occupied and a the virtual orbitals, from 0, by energy; for RHF
         and UHF all alpha orbitals come before the beta orbitals."""
-        singles = self._index()[0]
-        x = self.v[state][:singles.size]
-        i, a = np.divmod(singles, self._cc.t1.shape[1])
+        label, i, a = self._singles()
+        x = self.v[state][:i.size]
+        spins, (nocc, nvir) = list(self._layout()[0]), self._sizes()
+        i = i + [nocc[0] * SPIN.index(spins[k][0]) for k in label]
+        a = a + [nvir[0] * SPIN.index(spins[k][1]) for k in label]
         return [(int(i[k]), int(a[k]), complex(x[k])) for k in np.argsort(-abs(x), kind="stable")
                 if abs(x[k]) > threshold]
