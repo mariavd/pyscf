@@ -60,7 +60,7 @@ class KnownValues(unittest.TestCase):
         dm = gccsd_rdm.make_rdm1(ref, ref.t1, ref.t2, l1, l2)
         c = spin_orbitals(mf)[1]
         dm = c.dot(dm).dot(c.conj().T)
-        mycc = correlated(mf)
+        mycc = correlated(mf, auxbasis="scf")
         two = mycc.make_rdm1(relaxed=False)
         self.assertAlmostEqual(np.linalg.norm(mycc.l1), np.linalg.norm(l1), 7)
         self.assertAlmostEqual(np.linalg.norm(mycc.l2), np.linalg.norm(l2), 7)
@@ -69,9 +69,10 @@ class KnownValues(unittest.TestCase):
 
     def test_two_electrons(self):
         """CCSD is exact: the unrelaxed density matrix is that of full CI, and the
-        response of the orbitals does not change it"""
+        response of the orbitals does not change it, if the integrals are those of the
+        SCF calculation"""
         mf = solve(london.RHF(molecule("H 0 0 0; H 0 .8 1.3", "6-31g**"), (.1, .05, .2)))
-        mycc = correlated(mf)
+        mycc = correlated(mf, auxbasis="scf")
         self.check(mycc.make_rdm1(), mycc.make_rdm1(relaxed=False), 1e-6)
 
     def test_magnetic_moment(self):

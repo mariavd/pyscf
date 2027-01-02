@@ -25,7 +25,8 @@ H2 = "H 0 0 0; H 0 .8 1.3"
 
 
 def coupled_cluster(mf, frozen=None):
-    mycc = ccsd.CCSD(mf, frozen)
+    # the references use the integrals of the SCF calculation
+    mycc = ccsd.CCSD(mf, frozen, auxbasis="scf")
     mycc.conv_tol, mycc.conv_tol_normt = 1e-11, 1e-9
     mycc.kernel()
     assert mycc.converged

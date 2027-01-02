@@ -27,7 +27,8 @@ not Hermitian. Its lowest eigenvalues are found with a complex Davidson method.
 H conserves Ms of RHF and UHF references. delta_ms selects the block: 0, or -1 to
 turn an alpha electron into a beta electron, or 1 for the opposite. Alpha spins
 point against the field and have the lower spin Zeeman energy, -|B|/2. It is
-contained in the excitation energies, also for RHF.
+contained in the excitation energies, also for RHF. The module mp2 explains how to choose
+the auxiliary bases for consistent results.
 
 <ab||ef> is never stored, as in ccsd.py. Index letters: i,j,m,n occupied, a,b,e,f
 virtual.

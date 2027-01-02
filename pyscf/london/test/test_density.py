@@ -95,7 +95,7 @@ class KnownValues(unittest.TestCase):
             ref._eri = lib.dot(mf.with_df._cderi.real.T, mf.with_df._cderi.real)
             solve(ref, mf.make_rdm1().real)
             pt = mp.UMP2(ref, frozen=frozen).run()
-            self.check(mp2.MP2(mf, frozen).make_rdm1(relaxed=False), pt.make_rdm1(ao_repr=True), 1e-6)
+            self.check(mp2.MP2(mf, frozen, "scf").make_rdm1(relaxed=False), pt.make_rdm1(ao_repr=True), 1e-6)
 
     def test_magnetic_moment(self):
         """Derivative of the MP2 energy of an atom with respect to the field"""

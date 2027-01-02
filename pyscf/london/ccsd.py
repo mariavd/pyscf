@@ -245,7 +245,7 @@ class CCSD(lib.StreamObject):
             spin for RHF and UHF (or a pair), two-component orbitals for GHF.
             Default: all electrons are correlated.
         auxbasis : auxiliary basis for the correlation energy, see the module mp2.
-            Default: that of the SCF calculation.
+            Default: large_auxbasis(mol); "scf" for that of the SCF calculation.
 
     Attributes:
         e_corr, e_tot : correlation and total energy of CCSD, real part
