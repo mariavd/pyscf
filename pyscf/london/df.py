@@ -19,6 +19,7 @@ import ctypes
 import pickle
 import numpy as np
 import scipy.linalg
+from scipy.linalg.lapack import zpstrf
 from pyscf import __config__, gto, lib
 from pyscf.df import addons
 from pyscf.lib import logger
@@ -362,7 +363,7 @@ def _density_orbitals(dm):
     """Pairs of a sign and orbitals c with dm = sum_pairs sign * c.dot(c.conj().T)"""
     # The density of occupied orbitals has a low rank: a few columns of a Cholesky
     # decomposition are enough, which takes much less time than the eigenvectors
-    low, piv, rank = scipy.linalg.lapack.zpstrf(dm, lower=1)[:3]
+    low, piv, rank = zpstrf(dm, lower=1)[:3]
     c = np.zeros((len(dm), rank), dtype=np.complex128)
     c[piv - 1] = np.tril(low[:, :rank])
     if abs(c.dot(c.conj().T) - dm).max() <= 1e-13 * abs(dm).max():
