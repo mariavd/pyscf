@@ -30,7 +30,7 @@ for the response of the orbitals.
 import numpy as np
 from pyscf import lib
 from pyscf.lib import logger
-from pyscf.london.mp2 import reference_spaces, fitting
+from pyscf.london.mp2 import fitting
 from pyscf.london.density import relax, collect
 
 einsum = lib.einsum
@@ -276,8 +276,8 @@ def orbital_gradient(mycc, spaces, l1, l2):
 def make_rdm1(mycc, relaxed=True):
     """See CCSD.make_rdm1"""
     mf = mycc._scf
-    spaces = reference_spaces(mf, mycc.frozen)
     eris = mycc._eris
+    spaces = eris.spaces  # those of the amplitudes
     if mycc.l1 is None:
         mycc.l1, mycc.l2 = solve_lambda(mycc)
     dm = _gamma1(mycc.t1, mycc.t2, mycc.l1, mycc.l2)

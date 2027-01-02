@@ -20,6 +20,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <complex.h>
+#ifdef _OPENMP
+#include <omp.h>
+#else
+#define omp_get_max_threads() 1
+#define omp_get_thread_num() 0
+#endif
 #include "np_helper/np_helper.h"
 
 // products of this many orbitals and auxiliary functions are collected
@@ -55,16 +61,21 @@ void RIlondon_k(double complex *vk, double complex *cderi, double complex *c,
         const double complex Z0 = 0;
         const double complex Z1 = 1;
         const double D1 = 1;
+        // the parts of the threads are added in a fixed order, and every thread
+        // gets the same batches in every call: the rounding errors are reproducible
+        const int nthreads = omp_get_max_threads();
+        double complex **parts = calloc(nthreads, sizeof(double complex *));
+        int it, i;
+        size_t ij;
 
-#pragma omp parallel
+#pragma omp parallel num_threads(nthreads)
 {
         int ib, p, i, s;
-        size_t ij;
         // one (P|ik) at a time is expanded: it stays in the cache
         double complex *b = malloc(sizeof(double complex) * nao * nao);
         double complex *x = malloc(sizeof(double complex) * n * nocc * step);
         double complex *k = calloc((size_t)n * n, sizeof(double complex));
-#pragma omp for schedule(dynamic, 1)
+#pragma omp for schedule(static)
         for (ib = 0; ib < nbatch; ib++) {
                 const int p0 = ib * step;
                 const int p1 = MIN(naux, p0 + step);
@@ -84,14 +95,20 @@ void RIlondon_k(double complex *vk, double complex *cderi, double complex *c,
                 }
                 zherk_(&UPLO_L, &TRANS_N, &n, &m, &factor, x, &n, &D1, k, &n);
         }
-#pragma omp critical
-        for (i = 0; i < n; i++) {
-                for (ij = (size_t)i*n+i; ij < (size_t)(i+1)*n; ij++) {
-                        vk[ij] += k[ij];
-                }
-        }
+        parts[omp_get_thread_num()] = k;
         free(b);
         free(x);
-        free(k);
 }
+        for (it = 0; it < nthreads; it++) {
+                if (parts[it] == NULL) {
+                        continue;
+                }
+                for (i = 0; i < n; i++) {
+                        for (ij = (size_t)i*n+i; ij < (size_t)(i+1)*n; ij++) {
+                                vk[ij] += parts[it][ij];
+                        }
+                }
+                free(parts[it]);
+        }
+        free(parts);
 }

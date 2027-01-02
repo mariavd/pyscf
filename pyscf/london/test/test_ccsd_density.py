@@ -98,6 +98,32 @@ class KnownValues(unittest.TestCase):
         moved = solve(london.RHF(mol, B, origin=(3., -2., 5.)), mf.make_rdm1())
         self.check(correlated(moved).make_rdm1(), dm, 1e-5)
 
+    def test_rounding_errors(self):
+        """The orbitals of the amplitudes are used: those of a collinear GHF state get
+        other phases if the Fock matrix is evaluated again with other rounding errors"""
+        mol, B = molecule("Li 0 0 0; H 0 2.8 1"), (.02, .05, .1)
+        mf = solve(london.UHF(mol, B))
+        mf = solve(mf.to_ghf(), mf.to_ghf().make_rdm1())
+        mycc = correlated(mf)
+        dm = mycc.make_rdm1()
+        with_df = mf._sync_df()
+        get_jk = with_df.get_jk
+        rng = np.random.default_rng(7)
+
+        def noisy(*args, **kwargs):
+            vj, vk = get_jk(*args, **kwargs)
+            if vk is not None:
+                x = rng.standard_normal(vk.shape) * 1e-14
+                vk = vk + x + x.swapaxes(-1, -2)
+            return vj, vk
+        with_df.get_jk = noisy
+        try:
+            for _ in range(40):
+                self.check(mycc.make_rdm1(relaxed=False), mycc.make_rdm1(relaxed=False), 1e-9)
+            self.check(mycc.make_rdm1(), dm, 1e-7)
+        finally:
+            del with_df.get_jk
+
     def test_interface(self):
         mf = solve(london.RHF(molecule("Li 0 0 0; H 0 2.8 1"), (0, 0, .1)))
         mycc = mf.CCSD()

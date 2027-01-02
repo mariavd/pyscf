@@ -52,7 +52,9 @@ class _ERIs:
     spin = None
 
     def __init__(self, mf, frozen=None, auxbasis=None, log=None):
-        spaces = reference_spaces(mf, frozen)
+        # kept for the density matrices: orbitals that are evaluated again can differ
+        # in their phases, and the amplitudes belong to these ones
+        self.spaces = spaces = reference_spaces(mf, frozen)
         nocc = [s.nocc for s in spaces]
         nvir = [s.mo_energy.size - s.nocc for s in spaces]
         self.nocc, self.nvir = o, v = sum(nocc), sum(nvir)
