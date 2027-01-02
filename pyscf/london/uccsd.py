@@ -156,7 +156,7 @@ class _UERIs:
     """
 
     def __init__(self, mf, frozen=None, auxbasis=None, log=None):
-        spaces = reference_spaces(mf, frozen)
+        self.spaces = spaces = reference_spaces(mf, frozen)  # see ccsd._ERIs
         assert len(spaces) == 2
         self.nocc = o = tuple(s.nocc for s in spaces)
         self.nvir = v = tuple(s.mo_energy.size - s.nocc for s in spaces)
@@ -270,6 +270,7 @@ class _UERIs:
         eris.label = np.repeat(np.arange(2), o)
         eris.virtual = [slice(0, v[0]), slice(v[0], sum(v))]
         eris.bvv = self.bvv
+        eris.spaces = self.spaces
         for name in ("oooo", "ooov", "oovv", "ovvo", "ovvv", "ovoo"):
             setattr(eris, name, _join(getattr(self, name), name, o, v))
         return eris

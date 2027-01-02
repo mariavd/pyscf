@@ -15,13 +15,17 @@
 
 """Density fitting with London orbitals: complex 3-index integrals, real auxiliary basis"""
 
+import ctypes
 import pickle
 import numpy as np
 import scipy.linalg
+from scipy.linalg.lapack import zpstrf
 from pyscf import __config__, gto, lib
 from pyscf.df import addons
 from pyscf.lib import logger
 from pyscf.london import int1e, int3c
+
+libri = lib.load_library("libri")
 
 BLOCK_MEMORY = 300  # MB, integrals that are evaluated at a time
 
@@ -217,9 +221,11 @@ class LondonDF(lib.StreamObject):
             keep = w > self.linear_dep_threshold
             log.debug("London DF: metric eigenvalues %.3g to %.3g, %d of %d left out",
                       w[0], w[-1], w.size - np.count_nonzero(keep), w.size)
-            x = (v[:, keep] / np.sqrt(w[keep])).T
+            # x^T x is the inverse of the metric. Any rotation of the rows gives the same
+            # energies; the one that makes x upper triangular saves half of the products
+            rot, x = scipy.linalg.qr((v[:, keep] / np.sqrt(w[keep])).T, mode="economic")
             left_out = np.zeros((np.count_nonzero(~keep), npair), dtype=np.complex128)
-            self._metric = (x, w[keep], v[:, ~keep], w[~keep], left_out)
+            self._metric = (x, w[keep], v[:, ~keep], w[~keep], left_out, rot)
         else:
             try:
                 low = scipy.linalg.cholesky(j2c, lower=True)
@@ -227,11 +233,12 @@ class LondonDF(lib.StreamObject):
                 raise RuntimeError("The auxiliary basis is numerically redundant, use "
                                    "metric_decomposition = 'eig'") from err
             x = scipy.linalg.solve_triangular(low, np.eye(len(low)), lower=True)
-            self._metric = (x, None, None, None, None)
+            self._metric = (x, None, None, None, None, None)
         # cderi = x.dot(integrals), for a part of the auxiliary functions at a time
         cderi = np.zeros((len(x), npair), dtype=np.complex128)
         out = [(x, cderi)]
-        if self.metric_decomposition == "eig" and len(left_out):
+        upper = self.metric_decomposition == "eig"
+        if upper and len(left_out):
             out.append((v[:, ~keep].T, left_out))
         loc = auxmol.ao_loc_nr()
         part = auxmol.copy(deep=False)
@@ -243,7 +250,11 @@ class LondonDF(lib.StreamObject):
             # real operations act on the real and imaginary parts independently
             ints = np.asarray(ints.T, order="C").view(np.float64)
             for y, z in out:
-                lib.ddot(y[:, loc[s0]:loc[s1]], ints, 1, z.view(np.float64), 1)
+                y = y[:, loc[s0]:loc[s1]]
+                if z is cderi:  # only the rows that are not zero
+                    rows = slice(0, loc[s1]) if upper else slice(loc[s0], None)
+                    y, z = y[rows], z[rows]
+                lib.ddot(np.asarray(y, order="C"), ints, 1, z.view(np.float64), 1)
             s0 = s1
         self._cderi = cderi
         self._built_for = self._settings()
@@ -260,7 +271,8 @@ class LondonDF(lib.StreamObject):
         """What the derivatives of the energy need in addition to the integrals:
         the matrix x in _cderi = x.dot(integrals), and for metric_decomposition
         = "eig" the eigenvalues kept, the eigenvectors and eigenvalues left
-        out, and the integrals in the eigenvectors left out"""
+        out, the integrals in the eigenvectors left out, and the rotation rot in
+        rot.dot(x) = (eigenvectors kept / sqrt(eigenvalues)).T"""
         self.get_naoaux()
         return self._metric
 
@@ -286,7 +298,7 @@ class LondonDF(lib.StreamObject):
         n = dm.shape[-1]
         assert n in (nao, nao*2)
         dms = dm.reshape(-1, n, n)
-        # K is evaluated with the natural orbitals of Hermitian matrices
+        # K is evaluated with orbitals of Hermitian matrices
         parts = []
         for i, d in enumerate(dms):
             dh = d.conj().T
@@ -295,34 +307,17 @@ class LondonDF(lib.StreamObject):
             else:
                 parts.append((i, 1, (d + dh) * .5))
                 parts.append((i, 1j, (d - dh) * -.5j))
-        orbs = []
-        rho_dm = []
-        for _, _, d in parts:
-            rho_dm.append(d if n == nao else d[:nao, :nao] + d[nao:, nao:])
-            if with_k:
-                e, c = scipy.linalg.eigh(d)
-                idx = abs(e) > 1e-14 * max(abs(e).max(), 1e-300)
-                orbs.append((e[idx], c[:, idx]))
-
+        self.get_naoaux()
         vj = np.zeros((len(dms), nao, nao), dtype=np.complex128)
         vk = np.zeros((len(dms), n, n), dtype=np.complex128) if with_k else None
-        for b in self.loop():
-            nblk = b.shape[0]
-            bflat = b.reshape(nblk, nao*nao)
-            for ip, (i, fac, _) in enumerate(parts):
-                if with_j:
-                    rho = bflat.dot(rho_dm[ip].T.ravel())
-                    vj[i] += fac * rho.dot(bflat).reshape(nao, nao)
-                if with_k:
-                    e, c = orbs[ip]
-                    x = [b.reshape(-1, nao).dot(c[s:s+nao]).reshape(nblk, nao, -1)
-                         .transpose(1, 0, 2).reshape(nao, -1) for s in range(0, n, nao)]
-                    w = np.tile(e, nblk)
-                    for s, xs in enumerate(x):
-                        xw = xs * w
-                        for t, xt in enumerate(x):
-                            vk[i, s*nao:(s+1)*nao, t*nao:(t+1)*nao] += \
-                                    fac * xw.dot(xt.conj().T)
+        if with_j:
+            js = self._coulomb([d if n == nao else d[:nao, :nao] + d[nao:, nao:]
+                                for _, _, d in parts])
+            for (i, fac, _), v in zip(parts, js):
+                vj[i] += fac * v
+        if with_k:
+            for i, fac, d in parts:
+                vk[i] += fac * self._exchange(d)
         if with_j:
             if n != nao:
                 vj2 = np.zeros((len(dms), n, n), dtype=np.complex128)
@@ -334,3 +329,49 @@ class LondonDF(lib.StreamObject):
         if with_k:
             vk = vk.reshape(dm.shape)
         return vj, vk
+
+    def _coulomb(self, dms):
+        """J of Hermitian density matrices, from real operations with the packed integrals"""
+        cderi = self._cderi.view(np.float64)
+        nao = self.mol.nao
+        vj = np.zeros((len(dms), nao, nao), dtype=np.complex128)
+        idx = [i for i, d in enumerate(dms) if d.any()]
+        if idx:
+            d = lib.pack_tril(np.array([dms[i] for i in idx], dtype=np.complex128)) * 2
+            d[:, np.arange(nao) * np.arange(3, nao + 3) // 2] *= .5
+            rho = lib.ddot(cderi, d.view(np.float64).T)
+            v = lib.ddot(rho.T, cderi).view(np.complex128)
+            vj[idx] = lib.unpack_tril(v, lib.HERMITIAN)
+        return vj
+
+    def _exchange(self, dm):
+        """K of a Hermitian density matrix"""
+        nao = self.mol.nao
+        n = len(dm)
+        vk = np.zeros((n, n), dtype=np.complex128)
+        for sign, orb in _density_orbitals(dm):
+            orb = np.array([orb[s:s+nao].conj().T for s in range(0, n, nao)],
+                           dtype=np.complex128, order="C")
+            libri.RIlondon_k(vk.ctypes.data_as(ctypes.c_void_p),
+                             self._cderi.ctypes.data_as(ctypes.c_void_p),
+                             orb.ctypes.data_as(ctypes.c_void_p), ctypes.c_double(sign),
+                             *map(ctypes.c_int, (len(self._cderi), nao, orb.shape[1], len(orb))))
+        return np.triu(vk) + np.triu(vk, 1).conj().T
+
+
+def _density_orbitals(dm):
+    """Pairs of a sign and orbitals c with dm = sum_pairs sign * c.dot(c.conj().T)"""
+    # The density of occupied orbitals has a low rank: a few columns of a Cholesky
+    # decomposition are enough, which takes much less time than the eigenvectors
+    low, piv, rank = zpstrf(dm, lower=1)[:3]
+    c = np.zeros((len(dm), rank), dtype=np.complex128)
+    c[piv - 1] = np.tril(low[:, :rank])
+    if abs(c.dot(c.conj().T) - dm).max() <= 1e-13 * abs(dm).max():
+        return [(1, c)] if rank > 0 else []
+    e, c = scipy.linalg.eigh(dm)
+    out = []
+    for sign in (1, -1):
+        idx = sign * e > 1e-14 * abs(e).max()
+        if idx.any():
+            out.append((sign, c[:, idx] * np.sqrt(abs(e[idx]))))
+    return out
