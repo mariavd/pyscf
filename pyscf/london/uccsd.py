@@ -209,12 +209,17 @@ class _UERIs:
         x["baab"] = _Negative(self.ovov["baba"].transpose(0, 1, 3, 2))
 
         self.vvvv = {}
-        size = {"aa": (v[0] * (v[0] - 1) // 2)**2, "bb": (v[1] * (v[1] - 1) // 2)**2, "ab": (v[0] * v[1])**2}
-        free = mf.max_memory - lib.current_memory()[0] - 8 * (sum(o) * sum(v))**2 * 16e-6
-        for key in sorted(size, key=size.get):
+        self.store_vvvv({"aa": o[0] * (o[0] - 1) // 2, "bb": o[1] * (o[1] - 1) // 2, "ab": o[0] * o[1]},
+                        mf.max_memory - lib.current_memory()[0] - 8 * (sum(o) * sum(v))**2 * 16e-6)
+
+    def store_vvvv(self, pairs, free):
+        """Make the integrals vvvv if they fit into free MB and save time. pairs: for
+        "aa", "bb" and "ab" the number of products in one iteration; 20 iterations are assumed"""
+        v = self.nvir
+        size = {"aa": (v[0] * (v[0] - 1) // 2)**2, "bb": (v[-1] * (v[-1] - 1) // 2)**2, "ab": (v[0] * v[-1])**2}
+        for key in sorted(pairs, key=size.get):
             # the integrals cost as much as some contractions with the factors
-            pairs = {"aa": o[0] * (o[0] - 1) // 2, "bb": o[1] * (o[1] - 1) // 2, "ab": o[0] * o[1]}[key]
-            if 0 < 3 * size[key] * 16e-6 < free and pairs * 20 > max(v):
+            if key not in self.vvvv and 0 < 3 * size[key] * 16e-6 < free and pairs[key] * 20 > max(v):
                 self.vvvv[key] = self._vvvv(key)
                 free -= size[key] * 16e-6
 
