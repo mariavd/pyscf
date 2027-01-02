@@ -318,7 +318,6 @@ int CVHFnr3c2e_vj_pass1_prescreen(int *shls, CVHFOpt *opt,
         assert(opt->dm_cond);
         assert(i < n);
         assert(j < n);
-        assert(k < n);
         double direct_scf_cutoff = opt->direct_scf_cutoff;
         double qijkl = opt->q_cond[i*n+j] * opt->q_cond[n*n+k];
         return qijkl > direct_scf_cutoff
@@ -341,7 +340,6 @@ int CVHFnr3c2e_vj_pass2_prescreen(int *shls, CVHFOpt *opt,
         assert(opt->dm_cond);
         assert(i < n);
         assert(j < n);
-        assert(k < n);
         double direct_scf_cutoff = opt->direct_scf_cutoff;
         double qijkl = opt->q_cond[i*n+j] * opt->q_cond[n*n+k];
         return qijkl > direct_scf_cutoff
@@ -364,7 +362,6 @@ int CVHFnr3c2e_schwarz_cond(int *shls, CVHFOpt *opt,
         assert(opt->dm_cond);
         assert(i < n);
         assert(j < n);
-        assert(k < n);
         double qijkl = opt->q_cond[i*n+j] * opt->q_cond[n*n+k];
         return qijkl > opt->direct_scf_cutoff;
 }

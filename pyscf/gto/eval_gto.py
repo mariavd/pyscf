@@ -25,6 +25,10 @@ from pyscf import __config__
 
 BLKSIZE = 56  # must be equal to lib/gto/grid_ao_drv.h
 NBINS = 100
+NPRIMAX = 40  # must be equal to lib/gto/grid_ao_drv.h
+# The buffer for the Cartesian functions of one shell holds NCTR_CART = 128
+# blocks, two of which are used by the grid coordinates
+NCTR_CART_MAX = 126
 CUTOFF = getattr(__config__, 'eval_gto_cutoff', 1e-15)
 
 libcgto = lib.load_library('libcgto')
@@ -121,6 +125,7 @@ def eval_gto(mol, eval_name, coords, comp=None, shls_slice=None, non0tab=None,
     if shls_slice is None:
         shls_slice = (0, nbas)
     sh0, sh1 = shls_slice
+    _check_shell_sizes(bas[sh0:sh1])
     nao = int(ao_loc[sh1] - ao_loc[sh0])
     if 'spinor' in eval_name:
         ao = numpy.ndarray((2,comp,nao,ngrids), dtype=numpy.complex128,
@@ -151,6 +156,29 @@ def eval_gto(mol, eval_name, coords, comp=None, shls_slice=None, non0tab=None,
         else:
             ao = ao[0]
     return ao
+
+def _check_shell_sizes(bas):
+    '''The C code evaluates each shell in buffers of fixed size (NPRIMAX and
+    NCTR_CART in lib/gto/grid_ao_drv.h). A shell beyond these limits would
+    write behind the buffers.
+    '''
+    if len(bas) == 0:
+        return
+    l = bas[:,1]
+    nprim = bas[:,2]
+    nctr = bas[:,3]
+    ncart = nctr * (l+1)*(l+2)//2
+    if nprim.max() > NPRIMAX or nctr.max() > NPRIMAX:
+        raise ValueError(
+            f'eval_gto supports at most {NPRIMAX} primitive functions and '
+            f'{NPRIMAX} contracted functions in one shell. Split the shell '
+            'into several shells.')
+    if ncart.max() > NCTR_CART_MAX:
+        ish = int(ncart.argmax())
+        raise ValueError(
+            f'eval_gto supports at most {NCTR_CART_MAX} Cartesian functions '
+            f'in one shell. A shell with l={l[ish]} and {nctr[ish]} contracted '
+            f'functions has {ncart[ish]}. Split the shell into several shells.')
 
 def make_screen_index(mol, coords, shls_slice=None, cutoff=CUTOFF,
                       blksize=BLKSIZE):
