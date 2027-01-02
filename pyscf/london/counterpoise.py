@@ -33,21 +33,19 @@ set of the whole molecule
 
 at the same positions of the atoms, without relaxation of the fragments.
 
-The correction does not remove the error of the auxiliary basis. The default set
-makes weak bonds in strong fields too weak. Use a large set for production runs::
+The correction does not remove the error of the auxiliary basis. The default is the
+large set, df.large_auxbasis(mol). density_fit("small") makes weak bonds in strong
+fields too weak.
 
-    from pyscf.london.mp2 import large_auxbasis
-    mf = london.UHF(mol, (0, 0, 1.)).density_fit(auxbasis=large_auxbasis(mol)).run()
-
-Errors of e_bind in kJ/mol against large_auxbasis(mol, beta=1.5), with HF, uncontracted
-aug-cc-pVTZ and all spins parallel, for the field B0 = 1 au across the molecules::
+Errors of e_bind in kJ/mol against a set with further functions between the atoms, with HF,
+uncontracted aug-cc-pVTZ and all spins parallel, for the field B0 = 1 au across the molecules::
 
     auxbasis               H3, 1 B0   H7, 1 B0   H3, 3 B0   CH, 1 B0
-    default                  0.86       1.75       3.36       0.44
-    df.autoaux(mol)          0.08       0.10       0.39       0.18
-    large_auxbasis(mol)      0.00       0.00       0.01       0.00
+    "small"                  0.93       1.93       3.41       0.44
+    df.autoaux(mol)          0.10       0.12       0.39       0.19
+    large_auxbasis(mol)      0.01       0.01       0.04       0.01
 
-Distances: 144.5 pm in H3 and 142.9 pm in H7 at 1 B0, 92.6 pm in H3 at 3 B0, 193.1 pm in CH.
+Distances: 149.0 pm in H3 and 146.0 pm in H7 at 1 B0, 92.6 pm in H3 at 3 B0, 188.3 pm in CH.
 """
 
 import numpy as np

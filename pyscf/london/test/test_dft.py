@@ -18,7 +18,7 @@ import unittest
 import numpy as np
 from pyscf import dft, gto, london
 from pyscf.london.dft import eval_ao
-from pyscf.london.test.test_scf import benzene, run
+from pyscf.london.test.test_scf import FIT, benzene, run
 
 
 def water(shift=(0, 0, 0), **kwargs):
@@ -55,11 +55,11 @@ class KnownValues(unittest.TestCase):
     def test_zero_field(self):
         mol = water()
         for xc in ("lda,vwn", "pbe", "pbe0"):
-            ref = dft.RKS(mol, xc=xc).density_fit(auxbasis="def2-universal-jkfit")
+            ref = dft.RKS(mol, xc=xc).density_fit(auxbasis=FIT)
             ref.conv_tol = 1e-10
             e0 = ref.kernel()
             for method in (london.RKS, london.GKS):
-                self.assertAlmostEqual(run(method, mol, (0, 0, 0), xc=xc).e_tot, e0, 8)
+                self.assertAlmostEqual(run(method, mol, (0, 0, 0), fit=FIT, xc=xc).e_tot, e0, 8)
 
     def test_turbomole(self):
         # PBE0, RI-J + RI-K, grid 4. The change of the energy with the field is
@@ -69,7 +69,7 @@ class KnownValues(unittest.TestCase):
         e = []
         dm = None
         for bz in (0, .01):
-            mf = london.RKS(mol, (0, 0, bz), xc="pbe0")
+            mf = london.RKS(mol, (0, 0, bz), xc="pbe0").density_fit(FIT)
             mf.grids.level = 2
             mf.conv_tol = 1e-8
             e.append(mf.kernel(dm0=dm))
@@ -91,24 +91,24 @@ class KnownValues(unittest.TestCase):
         # The energy of an atom does not depend on the direction of the field.
         # Zero field: ordinary UKS. The spin contributes -B/2.
         mol = gto.M(atom="H", spin=1, basis="def2-svp", verbose=0)
-        ref = dft.UKS(mol, xc="pbe").density_fit(auxbasis="def2-universal-jkfit")
+        ref = dft.UKS(mol, xc="pbe").density_fit(auxbasis=FIT)
         ref.conv_tol = 1e-10
         ref.kernel()
         b = 1e-3
         for axis in ((0, 0, 1), (0, 1, 0), (-1, 0, 0), (1, 1, 1)):
             B = b * np.array(axis) / np.linalg.norm(axis)
-            e = run(london.GKS, mol, B, xc="pbe").e_tot
+            e = run(london.GKS, mol, B, fit=FIT, xc="pbe").e_tot
             # the diamagnetic energy is about B^2/4
             self.assertAlmostEqual(e, ref.e_tot - b/2, 6)
 
     def test_mgga_zero_field(self):
         mol = water()
         for xc in ("tpss", "tpssh", "r2scan"):
-            ref = dft.RKS(mol, xc=xc).density_fit(auxbasis="def2-universal-jkfit")
+            ref = dft.RKS(mol, xc=xc).density_fit(auxbasis=FIT)
             ref.conv_tol = 1e-10
             e0 = ref.kernel()
             for method in (london.RKS, london.UKS, london.GKS):
-                self.assertAlmostEqual(run(method, mol, (0, 0, 0), xc=xc).e_tot, e0, 8)
+                self.assertAlmostEqual(run(method, mol, (0, 0, 0), fit=FIT, xc=xc).e_tot, e0, 8)
 
     def test_mgga_potential(self):
         # the matrix is the derivative of the energy, including the term of
@@ -147,7 +147,7 @@ class KnownValues(unittest.TestCase):
     def test_mgga_turbomole(self):
         # Turbomole 8.0.1, TPSSh, RI-JK, grid 7, tilted field of 0.1 au
         B = .1 * np.array([2, 3, -5]) / 38**.5
-        mf = london.RKS(water(), B, xc="tpssh")
+        mf = london.RKS(water(), B, xc="tpssh").density_fit(FIT)
         mf.grids.level = 5
         mf.conv_tol = 1e-10
         self.assertAlmostEqual(mf.kernel(), -76.33946572551, 5)

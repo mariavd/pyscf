@@ -100,7 +100,7 @@ class KnownValues(unittest.TestCase):
         mol = gto.M(atom=[("F", (1, -2, .5)), ("H", (1.5, -1, 1.8))], unit="B",
                     basis="def2-tzvp", verbose=0)
         axis = np.array([.2, .3, -.5])
-        mf = london.GHF(mol, .05 * axis / np.linalg.norm(axis))
+        mf = london.GHF(mol, .05 * axis / np.linalg.norm(axis)).density_fit("def2-universal-jkfit")
         c = read_turbomole(DATA, mol)
         self.assertEqual(c.shape, (2*mol.nao, 10))
         s = c.conj().T.dot(mf.get_ovlp()).dot(c)

@@ -138,16 +138,21 @@ class KnownValues(unittest.TestCase):
         self.check(correlate(mf, auxbasis="cc-pvqz-ri"), ref, 3e-5)
 
     def test_default_auxbasis(self):
-        """A large auxiliary basis, unless that of the SCF calculation is asked for"""
+        """The large auxiliary basis, unless that of the SCF calculation is asked for. Its
+        integrals are those of the SCF calculation, if that uses the same functions."""
         for atom in ("O 0 0 0; H 1.1 .5 1.4", "O 0 0 0; H 1.1 .5 1.4; ghost-H 0 -2 0"):
             mol = molecule(atom, spin=1)
+            large = mp2.large_auxbasis(mol)
             mf = solve(london.UHF(mol, (.1, -.05, .2)))
+            for aux in (None, "large", "scf", large):
+                self.assertIs(mp2.fitting(mf, aux), mf.with_df)
+            self.assertIsNot(mp2.fitting(mf, "small"), mf.with_df)
+            mf = solve(london.UHF(mol, (.1, -.05, .2)).density_fit("small"))
+            for aux in ("small", "scf", df.make_auxbasis(mol)):
+                self.assertIs(mp2.fitting(mf, aux), mf.with_df)
             new, old = correlate(mf), correlate(mf, auxbasis="scf")
-            self.check(new, correlate(mf, auxbasis=mp2.large_auxbasis(mol)), 1e-10)
-            self.check(old, correlate(mf, auxbasis=df.make_auxbasis(mol)), 1e-10)
+            self.check(new, correlate(mf, auxbasis=large), 1e-10)
             self.assertGreater(abs(new - old).max(), 1e-6)
-            self.assertIs(mp2.fitting(mf, "scf"), mf.with_df)
-            self.assertIsNone(mf.with_df.auxbasis)
 
     def test_core_correlation(self):
         """Tight s functions and g functions, all electrons correlated: exact
@@ -227,7 +232,8 @@ class KnownValues(unittest.TestCase):
 
         def energy(alpha, beta):
             a, b = np.radians((alpha, beta))
-            mf = solve(london.RHF(mol, .5 * np.array((np.sin(b), -np.sin(a) * np.cos(b), np.cos(a) * np.cos(b)))))
+            field = .5 * np.array((np.sin(b), -np.sin(a) * np.cos(b), np.cos(a) * np.cos(b)))
+            mf = solve(london.RHF(mol, field).density_fit("small"))
             mycc = mf.CCSD(auxbasis="scf")
             mycc.conv_tol, mycc.conv_tol_normt = 1e-10, 1e-8
             mycc.kernel()
@@ -382,7 +388,7 @@ class KnownValues(unittest.TestCase):
             self.assertEqual(df.make_auxmol(mol, aux).nao, naux)
         mol = molecule("H1 0 0 0; H2 0 0 1.4; H 0 3 0; H 0 3 1.4", {"H1": h, "H": "sto-3g"})
         aux = mp2.large_auxbasis(mol)
-        self.assertEqual([max(b[0] for b in aux[x]) for x in ("H1", "H2", "H")], [2, 0, 0])
+        self.assertEqual([max(b[0] for b in aux[x]) for x in ("H1", "H2", "H")], [2, 2, 2])
         self.assertEqual(aux["H2"], aux["H"])
         mf = solve(london.RHF(mol, (.02, .05, .1)))
         self.assertLess(mf.MP2(auxbasis=aux).kernel(), -1e-3)

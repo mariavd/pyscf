@@ -96,6 +96,65 @@ class KnownValues(unittest.TestCase):
         a.metric_decomposition = "svd"
         self.assertRaises(ValueError, a.get_jk, dm)
 
+    def test_names(self):
+        """The large set is the default, "small" is that of pyscf.df"""
+        mf = london.RHF(mol, B)
+        large = ldf.large_auxbasis(mol)
+        for name, aux in (("large", large), ("small", df.make_auxbasis(mol)), ("LARGE", large)):
+            a, b = ldf.LondonDF(mol, B, auxbasis=name), ldf.LondonDF(mol, B, auxbasis=aux)
+            self.assertEqual(ldf.mol_settings(a.make_auxmol()), ldf.mol_settings(b.make_auxmol()))
+            self.assertEqual(a._settings(), ldf.LondonDF(mol, B, auxbasis=name.lower())._settings())
+        default = ldf.LondonDF(mol, B)._settings()
+        self.assertEqual(default, ldf.LondonDF(mol, B, auxbasis="large")._settings())
+        self.assertNotEqual(default, ldf.LondonDF(mol, B, auxbasis="small")._settings())
+        self.assertEqual(mf._sync_df()._settings(), default)
+        self.assertNotEqual(mf.density_fit("small")._sync_df()._settings(), default)
+        # None does not change anything
+        self.assertEqual(mf.density_fit().with_df.auxbasis, "small")
+        self.assertEqual(mf.density_fit("large")._sync_df()._settings(), default)
+
+    def test_large_auxbasis_exact(self):
+        """Against exact integrals, without a field. Orbital basis sets without
+        polarization functions need more than the products of functions of one atom."""
+        h2o = "O 0 0 0; H 1.43 0 1.1; H -1.43 .1 1.1"
+        h3 = "H 0 0 0; H 1.65 0 0; H .8 1.43 0"
+        for atom, charge, basis, error in ((h2o, 0, "sto-3g", 1e-5), (h2o, 0, "6-31g", 1e-5),
+                                           (h2o, 0, "6-31g**", 4e-5), (h2o, 0, "cc-pvtz", 2e-6),
+                                           (h3, 1, "6-31g", 1e-5), (h3, 1, "cc-pvdz", 1e-5)):
+            m = gto.M(atom=atom, unit="B", charge=charge, basis=basis, verbose=0)
+            ref = scf.RHF(m).run(conv_tol=1e-11)
+            mf = london.RHF(m, (0, 0, 0))
+            mf.conv_tol = 1e-11
+            self.assertLess(abs(mf.kernel(ref.make_rdm1()) - ref.e_tot), error)
+
+    def test_large_auxbasis_limits(self):
+        """High angular momenta, a point without basis functions, exponents that do not
+        overlap"""
+        m = gto.M(atom="H 0 0 0; H 0 .5 1.5; X 1 1 1", unit="B", verbose=0,
+                  basis={"H": [[0, [1., 1.]], [5, [.8, 1.]]]})
+        aux = ldf.large_auxbasis(m)
+        self.assertEqual(max(x[0] for x in aux["H"]), 8)
+        self.assertNotIn("X", aux)
+        self.assertEqual(ldf.LondonDF(m, B).get_naoaux(), ldf.LondonDF(m, B, auxbasis=aux).get_naoaux())
+
+    def test_memory(self):
+        a = ldf.LondonDF(mol, B, auxbasis="small")
+        ref = a.metric()[4], np.array(a._cderi)
+        # the size of the blocks does not matter
+        block, free = ldf.BLOCK_MEMORY, ldf._free_memory
+        self.assertGreater(free(), 0)
+        try:
+            ldf.BLOCK_MEMORY = .5
+            a.reset()
+            self.assertLess(abs(a.metric()[4] - ref[0]).max(initial=0), 1e-12)
+            self.assertLess(abs(a._cderi - ref[1]).max(), 1e-11)
+            ldf._free_memory = lambda: 1.
+            a.reset()
+            self.assertRaises(MemoryError, a.build)
+            self.assertRaisesRegex(MemoryError, "small", ldf.LondonDF(mol, B).build)
+        finally:
+            ldf.BLOCK_MEMORY, ldf._free_memory = block, free
+
     def test_redundant_auxiliary_basis(self):
         # The metric of this auxiliary basis is singular to machine precision:
         # whether its Cholesky decomposition succeeds changes along the path.

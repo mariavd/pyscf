@@ -23,6 +23,8 @@ from pyscf.df import addons
 from pyscf.lib import logger
 from pyscf.london import int1e, int3c
 
+BLOCK_MEMORY = 300  # MB, integrals that are evaluated at a time
+
 
 def mol_settings(mol):
     """The atoms and basis functions of mol by value. mol.set_geom_ and mol.build
@@ -31,15 +33,87 @@ def mol_settings(mol):
             bool(mol.cart))
 
 
+def _free_memory():
+    """Memory in MB that new arrays can use without swapping, infinity if unknown"""
+    try:
+        with open("/proc/meminfo") as f:
+            return next(int(x.split()[1]) * 1.024e-3 for x in f if x.startswith("MemAvailable"))
+    except (OSError, StopIteration, ValueError):
+        return float("inf")
+
+
+def large_auxbasis(mol, beta=1.8):
+    """Even-tempered auxiliary basis, the default with London orbitals
+
+    It holds the products of two basis functions of the same atom, up to the sum of their
+    angular momenta. Products of functions of two atoms are only approximated.
+    Atoms whose orbital basis has no polarization functions get higher angular momenta in
+    addition, as if it had them.
+
+    Largest errors of Hartree-Fock total energies of OH, CH2, H2O and H3 in millihartree,
+    in a field of 0.2 and 1 au that is not along a symmetry axis, against sets with
+    further functions between the atoms (H3 not for the triple-zeta sets at 0.2 au):
+
+        orbital basis      "small"          large_auxbasis(mol)
+                           0.2     1        0.2     1 au
+        sto-3g, 6-31g      7.4              0.003
+        cc-pvdz            0.05    0.1      0.02    0.1
+        cc-pvtz            0.004   0.04     0.003   0.005
+        aug-cc-pvtz        0.005   0.05     0.000   0.001
+
+    The errors of cc-pvdz come from products of functions of two atoms. More functions at
+    the atoms do not reduce them much; they are far below the error of this orbital basis.
+
+    Args:
+        beta : ratio of successive exponents. A smaller value gives a larger set.
+
+    Returns:
+        basis functions for every kind of atom of mol, to be used as auxbasis
+    """
+    out = {}
+    for i in range(mol.natm):
+        symbol = mol.atom_symbol(i)  # with the label, if there is one
+        if symbol in out:
+            continue
+        shells = {}  # angular momentum: smallest and largest exponent
+        for b in mol.atom_shell_ids(i):
+            e = np.append(mol.bas_exp(b), shells.get(mol.bas_angular(b), ()))
+            shells[mol.bas_angular(b)] = (e.min(), e.max())
+        if not shells:
+            continue
+        lmax = max(shells)
+        aux = out[symbol] = []
+        for l in range(min(2 * lmax, int3c.LMAX_AUX) + 1):
+            pairs = [(a, b) for la, a in shells.items() for lb, b in shells.items()
+                     if abs(la - lb) <= l <= la + lb]
+            low = min(a[0] + b[0] for a, b in pairs)
+            high = max(2 * (a[1] * b[1])**.5 for a, b in pairs)
+            n = int(np.ceil(np.log(high / low) / np.log(beta))) + 1
+            aux += [[l, [low * beta**k, 1.]] for k in range(max(n, 1))]
+        # products of functions of two atoms need more, if there are no polarization functions
+        polarized = 1 if gto.charge(gto.mole._std_symbol_without_ghost(symbol)) <= 2 else 2
+        low = min(low, .2)
+        n = int(np.ceil(np.log(4 / low) / np.log(beta))) + 1
+        aux += [[l, [low * beta**k, 1.]] for l in range(2 * lmax + 1, 2 * polarized + 1)
+                for k in range(n)]
+    return out
+
+
 class LondonDF(lib.StreamObject):
     """
     _cderi[P,ij] = sum_Q (w_i^* w_j | Q) L^{-1}_{PQ} for i >= j, complex, in memory
 
-    The integrals are always kept in memory, also if they need more than
-    max_memory. They are evaluated again when the molecule, the field, the
-    gauge origin or the auxiliary basis has changed.
+    The integrals are always kept in memory: a warning if they need more than
+    max_memory, MemoryError if they need more than the computer has free. They are
+    evaluated again when the molecule, the field, the gauge origin or the auxiliary
+    basis has changed.
 
     Attributes:
+        auxbasis : auxiliary basis
+            None or "large" (default): large_auxbasis(mol)
+            "small": the default of pyscf.df, df.make_auxbasis(mol), with half to a third of
+                the functions and larger errors, see large_auxbasis
+            another name or a dictionary: as in pyscf.df
         metric_decomposition : how the metric (P|Q) of the auxiliary basis is
             inverted. "eig" (default): eigenvalues below linear_dep_threshold
             are left out. "cholesky": Cholesky factor, an error if the metric
@@ -68,19 +142,51 @@ class LondonDF(lib.StreamObject):
         self._metric = None
         self._built_for = None
 
+    def _kind(self):
+        """"large", "small" or None, if another auxiliary basis is given"""
+        if self.auxbasis is None:
+            return "large"
+        if isinstance(self.auxbasis, str) and self.auxbasis.lower() in ("large", "small"):
+            return self.auxbasis.lower()
+        return None
+
+    def make_auxmol(self):
+        """Mole object with the auxiliary functions"""
+        mol, kind = self.mol, self._kind()
+        aux = large_auxbasis(mol) if kind == "large" else None if kind == "small" else self.auxbasis
+        auxmol = addons.make_auxmol(mol, aux)
+        if auxmol.cart:
+            auxmol = auxmol.copy(deep=False)
+            auxmol.cart = False
+        return auxmol
+
     def _settings(self):
         """Everything the integrals depend on, by value"""
         mol = self.mol
-        # without auxbasis the name of the orbital basis selects the auxiliary basis
-        aux = mol.basis if self.auxbasis is None else self.auxbasis
+        # the large set follows from the basis functions, the small one from the name of
+        # the orbital basis as well
+        kind = self._kind()
+        aux = {"large": None, "small": mol.basis}.get(kind, self.auxbasis)
         return (mol_settings(mol), np.asarray(self.B).tolist(),
-                np.asarray(self.origin).tolist(), self.auxbasis is None, pickle.dumps(aux),
+                np.asarray(self.origin).tolist(), kind, pickle.dumps(aux),
                 self.metric_decomposition, self.linear_dep_threshold)
 
     def _check_operator(self):
         if self.mol.omega != 0:
             raise NotImplementedError("Range-separated Coulomb operator (mol.omega) with "
                                       "London orbitals")
+
+    def _check_memory(self, need):
+        """need: memory in MB for the integrals, during build()"""
+        small = ("" if self._kind() != "large" else " density_fit(\"small\") needs less memory, "
+                 "with larger errors.")
+        free = _free_memory()
+        if need > free:
+            raise MemoryError("London DF needs about %.0f MB, this computer has %.0f MB free.%s"
+                              % (need, free, small))
+        if need + lib.current_memory()[0] > self.max_memory:
+            logger.warn(self, "London DF needs about %.0f MB, max_memory is %.0f MB.%s",
+                        need, self.max_memory, small)
 
     def reset(self, mol=None):
         if mol is not None:
@@ -98,30 +204,21 @@ class LondonDF(lib.StreamObject):
         t0 = (logger.process_clock(), logger.perf_counter())
         log = logger.new_logger(self)
         mol = self.mol
-        auxmol = self.auxmol = addons.make_auxmol(mol, self.auxbasis)
-        if auxmol.cart:
-            auxmol = self.auxmol = auxmol.copy(deep=False)
-            auxmol.cart = False
-        nao_pair = mol.nao * (mol.nao + 1) // 2
-        mem = nao_pair * auxmol.nao * 16e-6
+        self._cderi = self._metric = None
+        auxmol = self.auxmol = self.make_auxmol()
+        npair = mol.nao * (mol.nao + 1) // 2
+        mem = npair * auxmol.nao * 16e-6
         log.info("London DF: naux = %d, integrals take %.0f MB", auxmol.nao, mem)
-        if mem * 3 + lib.current_memory()[0] > self.max_memory:
-            log.warn("London DF needs about %.0f MB, max_memory is %.0f MB",
-                     mem * 3, self.max_memory)
-        ints = int3c.int3c2e(mol, auxmol, self.B, self.origin)
-        t1 = log.timer("London int3c2e", *t0)
-        ints = np.asarray(ints.T, order="C")
-        # real operations act on the real and imaginary parts independently
-        buf = ints.view(np.float64)
+        block = max(BLOCK_MEMORY, mem / 8)
+        self._check_memory(mem + 2 * min(block, mem))
         j2c = auxmol.intor("int2c2e", hermi=1)
         if self.metric_decomposition == "eig":
             w, v = scipy.linalg.eigh(j2c)
             keep = w > self.linear_dep_threshold
             log.debug("London DF: metric eigenvalues %.3g to %.3g, %d of %d left out",
                       w[0], w[-1], w.size - np.count_nonzero(keep), w.size)
-            left_out = v[:, ~keep].T.dot(buf).view(np.complex128)
             x = (v[:, keep] / np.sqrt(w[keep])).T
-            buf = x.dot(buf)
+            left_out = np.zeros((np.count_nonzero(~keep), npair), dtype=np.complex128)
             self._metric = (x, w[keep], v[:, ~keep], w[~keep], left_out)
         else:
             try:
@@ -129,13 +226,28 @@ class LondonDF(lib.StreamObject):
             except scipy.linalg.LinAlgError as err:
                 raise RuntimeError("The auxiliary basis is numerically redundant, use "
                                    "metric_decomposition = 'eig'") from err
-            buf = scipy.linalg.solve_triangular(low, buf, lower=True,
-                                                overwrite_b=True, check_finite=False)
             x = scipy.linalg.solve_triangular(low, np.eye(len(low)), lower=True)
             self._metric = (x, None, None, None, None)
-        self._cderi = np.asarray(buf, order="C").view(np.complex128)
+        # cderi = x.dot(integrals), for a part of the auxiliary functions at a time
+        cderi = np.zeros((len(x), npair), dtype=np.complex128)
+        out = [(x, cderi)]
+        if self.metric_decomposition == "eig" and len(left_out):
+            out.append((v[:, ~keep].T, left_out))
+        loc = auxmol.ao_loc_nr()
+        part = auxmol.copy(deep=False)
+        s0 = 0
+        while s0 < auxmol.nbas:
+            s1 = max(s0 + 1, np.searchsorted(loc, loc[s0] + block / (npair * 16e-6), "right") - 1)
+            part._bas = auxmol._bas[s0:s1]
+            ints = int3c.int3c2e(mol, part, self.B, self.origin)
+            # real operations act on the real and imaginary parts independently
+            ints = np.asarray(ints.T, order="C").view(np.float64)
+            for y, z in out:
+                lib.ddot(y[:, loc[s0]:loc[s1]], ints, 1, z.view(np.float64), 1)
+            s0 = s1
+        self._cderi = cderi
         self._built_for = self._settings()
-        log.timer("London cderi", *t1)
+        log.timer("London DF integrals", *t0)
         return self
 
     def get_naoaux(self):

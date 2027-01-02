@@ -40,7 +40,7 @@ class KnownValues(unittest.TestCase):
     def test_uhf_zero_field(self):
         mol = gto.M(atom=CH, unit="B", basis="def2-svp", spin=3, verbose=0)
         ref = solve(scf.UHF(mol).density_fit(auxbasis="def2-universal-jkfit"))
-        mf = solve(london.UHF(mol, (0, 0, 0)))
+        mf = solve(london.UHF(mol, (0, 0, 0)).density_fit("def2-universal-jkfit"))
         self.assertAlmostEqual(mf.e_tot, ref.e_tot, 8)
         self.assertAlmostEqual(mf.spin_square()[0], ref.spin_square()[0], 5)
 
@@ -136,13 +136,13 @@ class KnownValues(unittest.TestCase):
         mol = gto.M(atom="N 0 0 0; H .3 1.5 1.2; H .1 -1.5 1.2", unit="B", basis="def2-svp", spin=1,
                     verbose=0)
         B = (.03, -.02, .05)
-        e = solve(london.UHF(mol, B)).e_tot
+        e = solve(london.UHF(mol, B).density_fit("def2-universal-jkfit")).e_tot
         # Turbomole 8.0.1, GHF
         self.assertAlmostEqual(e, -55.545705257304, 6)
         for key, val in (("damp", .3), ("level_shift", .3), ("DIIS", scf.ADIIS), ("DIIS", scf.EDIIS),
                          ("diis_space", 12)):
             for cls in (london.UHF, london.GHF):
-                mf = cls(mol, B)
+                mf = cls(mol, B).density_fit("def2-universal-jkfit")
                 setattr(mf, key, val)
                 self.assertAlmostEqual(solve(mf).e_tot, e, 7)
 
