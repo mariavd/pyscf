@@ -192,7 +192,7 @@ def grad_two_electron(with_df, dm, orbitals, exchange, max_memory=500):
     nao = mol.nao
     orbitals = [c for c in orbitals if c[0].shape[1] > 0]
     naux_kept = with_df.get_naoaux()
-    x, w, v_out, w_out, ints_out = with_df.metric()
+    x, w, v_out, w_out, ints_out, rot = with_df.metric()
 
     def project(blocks, n):
         """Trace with dm, and the matrices between the occupied orbitals"""
@@ -225,7 +225,8 @@ def grad_two_electron(with_df, dm, orbitals, exchange, max_memory=500):
     m = -x.T.dot(energy_matrix(rho, b, rho, b)).dot(x)
     if v_out is not None and len(w_out) > 0:
         rho_out, b_out = project([lib.unpack_tril(ints_out, lib.HERMITIAN)], len(w_out))
-        mix = energy_matrix(rho, b, rho_out, b_out) / (w[:, None] - w_out)
+        mix = rot.dot(energy_matrix(rho, b, rho_out, b_out)) / (w[:, None] - w_out)
+        mix = rot.T.dot(mix)
         mix = x.T.dot(mix).dot(v_out.T)
         m += mix + mix.T
     auxmol = with_df.auxmol

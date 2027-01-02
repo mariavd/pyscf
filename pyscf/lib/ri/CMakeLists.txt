@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-add_library(ri SHARED r_df_incore.c)
+add_library(ri SHARED r_df_incore.c london_df.c)
 
 set_target_properties(ri PROPERTIES
   LIBRARY_OUTPUT_DIRECTORY ${PROJECT_SOURCE_DIR})

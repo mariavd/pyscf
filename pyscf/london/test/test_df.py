@@ -79,6 +79,54 @@ class KnownValues(unittest.TestCase):
                 vk0 = mydf.get_jk(dm2[s:s+n, t:t+n])[1]
                 self.assertLess(abs(vk[s:s+n, t:t+n] - vk0).max(), 1e-9)
 
+    def test_densities(self):
+        """Real, indefinite, low-rank and zero densities, one and two components"""
+        mydf = ldf.LondonDF(mol, B)
+        n = mol.nao
+        b = np.concatenate([x for x in mydf.loop(100)])
+        c = dm2[:, :3]
+        for d in (dm.real + dm.real.T, dm - 1.5 * np.diag(np.arange(n)), dm[:, :1].dot(dm[:1]),
+                  np.zeros((n, n))):
+            for v, v0 in zip(mydf.get_jk(d), reference_jk(b, d)):
+                self.assertLess(abs(v - v0).max(), 1e-9)
+                self.assertLess(abs(v - v.conj().T).max(), 1e-12)
+        for d in (dm2, c.dot(c.conj().T) - .1 * dm2, dm2 + 1j * dm2.dot(dm2)):
+            vj, vk = mydf.get_jk(d)
+            d = d.reshape(2, n, 2, n)
+            vj0 = reference_jk(b, d[0, :, 0] + d[1, :, 1])[0]
+            self.assertLess(abs(vj - np.kron(np.eye(2), vj0)).max(), 1e-9 * abs(vj0).max())
+            for s in range(2):
+                for t in range(2):
+                    vk0 = reference_jk(b, d[s, :, t])[1]
+                    self.assertLess(abs(vk.reshape(2, n, 2, n)[s, :, t] - vk0).max(),
+                                    1e-9 * abs(vk0).max())
+
+    def test_density_orbitals(self):
+        h = dm - 1.5 * np.diag(np.arange(mol.nao))
+        for d, signs in ((dm, [1]), (dm2, [1]), (dm.real, [1]), (-dm, [-1]), (h, [1, -1]), (dm * 0, []),
+                         (dm + np.eye(mol.nao), [1])):
+            orbs = ldf._density_orbitals(d)
+            self.assertEqual([s for s, _ in orbs], signs)
+            d0 = sum([s * c.dot(c.conj().T) for s, c in orbs], np.zeros(d.shape))
+            self.assertLess(abs(d0 - d).max(), 1e-12 * max(1, abs(d).max()))
+        self.assertEqual(ldf._density_orbitals(dm)[0][1].shape[1], 9)
+        self.assertRaises(ValueError, ldf._density_orbitals, dm * np.nan)
+
+    def test_triangular_metric(self):
+        """Only the non-zero half of the matrix in _cderi = x.dot(integrals) is used"""
+        mydf = ldf.LondonDF(mol, B)
+        ints = ldf.int3c.int3c2e(mol, mydf.make_auxmol(), B, mydf.origin).T
+        j2c = mydf.make_auxmol().intor("int2c2e")
+        for route, zeros in (("eig", np.tril), ("cholesky", np.triu)):
+            mydf.metric_decomposition = route
+            x, w, v_out, w_out, ints_out, rot = mydf.metric()
+            self.assertEqual(abs(zeros(x, -1 if route == "eig" else 1)).max(), 0)
+            self.assertLess(abs(mydf._cderi - x.dot(ints)).max(), 1e-8)
+            self.assertLess(abs(x.dot(j2c).dot(x.T) - np.eye(len(x))).max(), 1e-6)
+            if route == "eig":
+                y = rot.dot(x)    # eigenvectors / sqrt(eigenvalues)
+                self.assertLess(abs(y.dot(y.T) * w - np.eye(len(w))).max(), 1e-6)
+
     def test_metric_routes(self):
         a = ldf.LondonDF(mol, B, auxbasis="def2-universal-jkfit")
         self.assertEqual(a.metric_decomposition, "eig")
