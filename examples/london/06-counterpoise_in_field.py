@@ -22,6 +22,8 @@ mf = london.UHF(mol, (0, 0, 1.)).density_fit(auxbasis=aux).run(conv_tol=1e-11, c
 # Each atom is a fragment. Atoms with more electrons need their number of unpaired
 # electrons in the field, e.g. mf.counterpoise(spins=(4, 1, 1)) for CH2. The state
 # of a fragment can be selected with cp.own[0].occupy_blocks({...}).
+# Without a selection kernel() looks for a lower state of each atom and warns if the
+# SCF calculation had ended in an excited one.
 cp = mf.counterpoise()
 cp.kernel()
 print("Interaction energy %.3f kJ/mol, artificial part removed %.3f kJ/mol"
