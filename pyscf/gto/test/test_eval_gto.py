@@ -139,6 +139,27 @@ class KnownValues(unittest.TestCase):
         self.assertAlmostEqual(abs(val - ref[:,1:4]).max(), 0, 12)
 
 
+    def test_shell_size_limits(self):
+        # Shells that do not fit into the buffers of the C code are refused
+        def gc(l, n, nprim=None):
+            exps = numpy.geomspace(9., .3, nprim or n)
+            return [l] + [[float(e)] + [float(i == j) for j in range(n)]
+                          for i, e in enumerate(exps)]
+        coords = numpy.random.RandomState(1).rand(70, 3)
+        # 21 d shells = 126 Cartesian functions fit
+        mol1 = gto.M(atom='He', basis=[gc(2, 21)], verbose=0)
+        ao = mol1.eval_gto('GTOval_sph', coords)
+        ref = gto.M(atom='He', basis=[[2, [float(e), 1.]] for e in
+                                      numpy.geomspace(9., .3, 21)], verbose=0)
+        self.assertAlmostEqual(
+            abs(ao - ref.eval_gto('GTOval_sph', coords)).max(), 0, 12)
+        for basis in ([gc(2, 22)], [gc(2, 24)], [gc(0, 41)],
+                      [gc(0, 1, nprim=41)]):
+            mol1 = gto.M(atom='He', basis=basis, verbose=0)
+            for name in ('GTOval_sph', 'GTOval_cart', 'GTOval_ip_sph',
+                         'GTOval_spinor'):
+                self.assertRaises(ValueError, mol1.eval_gto, name, coords)
+
 if __name__ == '__main__':
     print("Full Tests for eval_gto")
     unittest.main()

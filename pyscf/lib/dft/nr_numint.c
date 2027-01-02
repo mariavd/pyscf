@@ -38,26 +38,27 @@ int VXCao_empty_blocks(int8_t *empty, uint8_t *non0table, int *shls_slice,
 
         const int sh0 = shls_slice[0];
         const int sh1 = shls_slice[1];
+        const int ao0 = ao_loc[sh0];
+        const int nbox = (ao_loc[sh1] - ao0 + BOXSIZE - 1) / BOXSIZE;
 
-        int bas_id;
-        int box_id = 0;
-        int bound = BOXSIZE;
+        int bas_id, box_id, box0, box1;
         int has0 = 0;
-        empty[box_id] = 1;
+        for (box_id = 0; box_id < nbox; box_id++) {
+                empty[box_id] = 1;
+        }
+        // A box is empty if every shell that overlaps it is screened out.
+        // A shell can be larger than BOXSIZE and cover more than two boxes.
         for (bas_id = sh0; bas_id < sh1; bas_id++) {
-                if (ao_loc[bas_id] == bound) {
-                        has0 |= empty[box_id];
-                        box_id++;
-                        bound += BOXSIZE;
-                        empty[box_id] = 1;
+                if (non0table[bas_id] && ao_loc[bas_id+1] > ao_loc[bas_id]) {
+                        box0 = (ao_loc[bas_id] - ao0) / BOXSIZE;
+                        box1 = (ao_loc[bas_id+1] - ao0 - 1) / BOXSIZE;
+                        for (box_id = box0; box_id <= box1; box_id++) {
+                                empty[box_id] = 0;
+                        }
                 }
-                empty[box_id] &= !non0table[bas_id];
-                if (ao_loc[bas_id+1] > bound) {
-                        has0 |= empty[box_id];
-                        box_id++;
-                        bound += BOXSIZE;
-                        empty[box_id] = !non0table[bas_id];
-                }
+        }
+        for (box_id = 0; box_id < nbox; box_id++) {
+                has0 |= empty[box_id];
         }
         return has0;
 }

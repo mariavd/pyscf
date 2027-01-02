@@ -172,6 +172,43 @@ class KnownValues(unittest.TestCase):
         self.assertAlmostEqual(abs(numpy.einsum('npi,np->pi', ao, wv) -
                                    numint._scale_ao(ao, wv)).max(), 0, 12)
 
+    def test_dot_ao_large_shell(self):
+        # A shell with more than 56 functions between two distant atoms with
+        # compact functions covers more than two blocks of the screening
+        def gc(l, exps):
+            n = len(exps)
+            return [l] + [[float(e)] + [float(i == j) for j in range(n)]
+                          for i, e in enumerate(exps)]
+        compact = ([[0, [30.+i, 1.]] for i in range(8)] +
+                   [gc(1, numpy.geomspace(40., 25., 16))])
+        basis = {'He': compact,
+                 'Ne': [[0, [1.5, 1.]], [0, [0.3, 1.]],
+                        gc(1, numpy.geomspace(9., .4, 16)),
+                        gc(2, numpy.geomspace(6., .3, 20))],
+                 'Li': [[0, [30., 1.]], [0, [25., 1.]], [1, [28., 1.]]]}
+        mol1 = gto.M(atom='He 0 0 -9; Ne 0 0 0; Li 0 0 9', unit='B',
+                     basis=basis, spin=1, verbose=0)
+        ao_loc = mol1.ao_loc_nr()
+        self.assertEqual(max(ao_loc[1:] - ao_loc[:-1]), 100)
+        grids = dft.gen_grid.Grids(mol1)
+        grids.level = 1
+        grids.build(with_non0tab=True)
+        ao = mol1.eval_gto('GTOval', grids.coords, non0tab=grids.non0tab,
+                           cutoff=grids.cutoff)
+        ao = numpy.asarray(ao, order='F')
+        aow = numpy.asarray(ao * grids.weights[:,None], order='F')
+        ref = aow.T.dot(ao)
+        dm = numpy.eye(mol1.nao)
+        args = (grids.non0tab, (0, mol1.nbas), ao_loc)
+        with lib.temporary_env(numint, SWITCH_SIZE=0):
+            for dtype in (numpy.double, numpy.complex128):
+                dat = numint._dot_ao_ao(mol1, ao.astype(dtype),
+                                        aow.astype(dtype), *args)
+                self.assertAlmostEqual(abs(dat - ref).max(), 0, 12)
+                dat = numint._dot_ao_dm(mol1, ao.astype(dtype),
+                                        dm.astype(dtype), *args)
+                self.assertAlmostEqual(abs(dat - ao).max(), 0, 12)
+
     def test_dot_ao_ao_high_cost(self):
         non0tab = mf.grids.make_mask(mol, mf.grids.coords)
         ao = dft.numint.eval_ao(mol, mf.grids.coords, deriv=1)
